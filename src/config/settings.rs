@@ -7,6 +7,7 @@ use std::{
 };
 use tracing_subscriber::EnvFilter;
 
+use super::telemetry::settings::TelemetryConfig;
 use super::{environment::Environment, log::LogFormat};
 
 #[derive(Clone)]
@@ -14,6 +15,7 @@ pub struct Config {
     pub app: ApplicationConfig,
     pub server: ServerConfig,
     pub log: LogConfig,
+    pub telemetry: TelemetryConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -37,9 +39,11 @@ pub struct LogConfig {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
+        let app_name = read_env("APP_NAME", "smartcard-api")?;
+        let telemetry = TelemetryConfig::from_env(&app_name)?;
         let config = Self {
             app: ApplicationConfig {
-                name: read_env("APP_NAME", "smartcard-api")?,
+                name: app_name,
                 environment: parse_env("APP_ENV", "development")?,
                 version: env!("CARGO_PKG_VERSION"),
             },
@@ -53,6 +57,7 @@ impl Config {
                 filter: read_env("RUST_LOG", "info")?,
                 format: parse_env("LOG_FORMAT", "json")?,
             },
+            telemetry,
         };
 
         config.validate()?;
@@ -75,7 +80,11 @@ impl Config {
         }
 
         EnvFilter::try_new(&self.log.filter).context("Invalid RUST_LOG configuration")?;
+        self.telemetry.validate()?;
 
+        if self.telemetry.metrics.enabled && self.telemetry.metrics.port == self.server.port {
+            bail!("METRICS_PORT must differ from PORT");
+        }
         Ok(())
     }
 }
@@ -86,7 +95,7 @@ impl ServerConfig {
     }
 }
 
-fn read_env(key: &str, default: &str) -> Result<String> {
+pub(super) fn read_env(key: &str, default: &str) -> Result<String> {
     match env::var(key) {
         Ok(value) => Ok(value),
         Err(VarError::NotPresent) => Ok(default.to_owned()),
@@ -96,7 +105,7 @@ fn read_env(key: &str, default: &str) -> Result<String> {
     }
 }
 
-fn parse_env<T: FromStr>(key: &str, default: &str) -> Result<T> {
+pub(super) fn parse_env<T: FromStr>(key: &str, default: &str) -> Result<T> {
     read_env(key, default)?
         .parse::<T>()
         .map_err(|_| anyhow::anyhow!("Invalid value for {key}"))
@@ -188,6 +197,7 @@ mod tests {
                 filter: "info".to_owned(),
                 format: LogFormat::Json,
             },
+            telemetry: TelemetryConfig::default(),
         }
     }
 
@@ -228,5 +238,15 @@ mod tests {
         let config = valid_config();
 
         assert_eq!(config.server.address().to_string(), "127.0.0.1:8000");
+    }
+
+    #[test]
+    fn rejects_metrics_port_conflict() {
+        let mut config = valid_config();
+
+        config.telemetry.metrics.enabled = true;
+        config.telemetry.metrics.port = config.server.port;
+
+        assert!(config.validate().is_err());
     }
 }

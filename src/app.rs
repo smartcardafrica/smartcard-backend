@@ -49,6 +49,16 @@ impl App {
 
         log::setup(&config.log)?;
 
+        tracing::info!(
+            enabled = config.telemetry.enabled,
+            loki_configured = config.telemetry.loki.enabled,
+            metrics_configured = config.telemetry.metrics.enabled,
+            otlp_configured = config.telemetry.otlp.enabled,
+            queue_capacity = config.telemetry.http.queue_capacity,
+            sample_ratio = config.telemetry.otlp.sample_ratio,
+            "Telemetry configuration loaded"
+        );
+
         let address = config.server.address();
 
         let listener = TcpListener::bind(address)

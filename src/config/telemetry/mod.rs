@@ -8,6 +8,8 @@ use axum::{
 use tower_http::classify::ServerErrorsFailureClass;
 use tracing::{Level, Span, field};
 
+pub mod settings;
+
 pub fn make_span_with(request: &Request<Body>) -> Span {
     let route_key = request
         .extensions()
