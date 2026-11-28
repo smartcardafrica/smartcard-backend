@@ -37,32 +37,55 @@ pub struct App;
 
 impl App {
     pub async fn run() -> Result<()> {
-        dotenvy::dotenv().ok();
+        match dotenvy::dotenv() {
+            Ok(_) => {}
+            Err(dotenvy::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).context("Failed to load .env configuration");
+            }
+        }
 
-        // Configuration errors are propagated to main.
         let config = Config::from_env()?;
-        log::setup()?;
 
-        let address = format!("{}:{}", config.host, config.port);
+        log::setup(&config.log)?;
 
-        let listener = TcpListener::bind(&address)
+        let address = config.server.address();
+
+        let listener = TcpListener::bind(address)
             .await
             .with_context(|| format!("Failed to bind server to {address}"))?;
 
         let local_address = listener
             .local_addr()
-            .context("Failed to read the server local address")?;
+            .context("Failed to read server address")?;
 
-        let display_host = match config.host.as_str() {
-            // 0.0.0.0 is a listening address, while 127.0.0.1 is
-            // more convenient for opening the application locally.
-            "0.0.0.0" => "127.0.0.1",
-            host => host,
-        };
+        tracing::info!(
+            service = %config.app.name,
+            environment = %config.app.environment,
+            version = config.app.version,
+            address = %local_address,
+            "SmartCard API started"
+        );
 
-        let base_url = format!("http://{}:{}", display_host, local_address.port());
+        if config.app.environment.is_development() {
+            let display_host = match local_address.ip() {
+                std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                }
 
-        print_startup_banner(&base_url);
+                std::net::IpAddr::V6(ip) if ip.is_unspecified() => {
+                    std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                }
+
+                ip => ip,
+            };
+
+            let display_address = SocketAddr::new(display_host, local_address.port());
+
+            let base_url = format!("http://{display_address}");
+
+            print_startup_banner(&base_url);
+        }
 
         axum::serve(
             listener,

@@ -1,21 +1,35 @@
-use std::{env::VarError, io::IsTerminal};
+use std::{io::IsTerminal, str::FromStr};
 
 use anyhow::{Context, Result, bail};
 use tracing_subscriber::EnvFilter;
 
-pub fn setup() -> Result<()> {
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(value) => EnvFilter::try_new(value).context("Invalid RUST_LOG value")?,
-        Err(VarError::NotPresent) => EnvFilter::new("info"),
-        Err(error) => {
-            bail!("Failed to read RUST_LOG: {error}");
+use super::settings::LogConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogFormat {
+    Pretty,
+
+    #[default]
+    Json,
+}
+
+impl FromStr for LogFormat {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pretty" => Ok(Self::Pretty),
+            "json" => Ok(Self::Json),
+            _ => bail!("Invalid LOG_FORMAT: expected pretty or json"),
         }
-    };
+    }
+}
 
-    let format = std::env::var("LOG_FORMAT").unwrap_or_else(|_| "json".to_owned());
+pub fn setup(config: &LogConfig) -> Result<()> {
+    let filter = EnvFilter::try_new(&config.filter).context("Invalid RUST_LOG configuration")?;
 
-    match format.as_str() {
-        "json" => {
+    match config.format {
+        LogFormat::Json => {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .json()
@@ -24,27 +38,39 @@ pub fn setup() -> Result<()> {
                 .with_span_list(false)
                 .with_writer(std::io::stdout)
                 .try_init()
-                .map_err(|error| {
-                    anyhow::anyhow!("Failed to initialize the tracing subscriber: {error}")
-                })?;
+                .map_err(|error| anyhow::anyhow!("Failed to initialize tracing: {error}"))?;
         }
-        "pretty" => {
+
+        LogFormat::Pretty => {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .pretty()
-                // Disable colors when output is redirected to a file
-                // or another program.
                 .with_ansi(std::io::stdout().is_terminal())
                 .with_writer(std::io::stdout)
                 .try_init()
-                .map_err(|error| {
-                    anyhow::anyhow!("Failed to initialize the tracing subscriber: {error}")
-                })?;
-        }
-        other => {
-            bail!("Invalid LOG_FORMAT value `{other}`: expected `json` or `pretty`");
+                .map_err(|error| anyhow::anyhow!("Failed to initialize tracing: {error}"))?;
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_json_format() {
+        assert_eq!("json".parse::<LogFormat>().unwrap(), LogFormat::Json,);
+    }
+
+    #[test]
+    fn parses_pretty_format() {
+        assert_eq!("pretty".parse::<LogFormat>().unwrap(), LogFormat::Pretty,);
+    }
+
+    #[test]
+    fn rejects_invalid_format() {
+        assert!("invalid".parse::<LogFormat>().is_err());
+    }
 }

@@ -1,23 +1,105 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use console::style;
+use std::{
+    env::{self, VarError},
+    net::{IpAddr, SocketAddr},
+    str::FromStr,
+};
+use tracing_subscriber::EnvFilter;
+
+use super::{environment::Environment, log::LogFormat};
+
 #[derive(Clone)]
 pub struct Config {
+    pub app: ApplicationConfig,
+    pub server: ServerConfig,
+    pub log: LogConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApplicationConfig {
+    pub name: String,
+    pub environment: Environment,
+    pub version: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub host: IpAddr,
     pub port: u16,
-    pub host: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogConfig {
+    pub filter: String,
+    pub format: LogFormat,
 }
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let port = std::env::var("PORT").unwrap_or_else(|_| "3030".to_string());
+        let config = Self {
+            app: ApplicationConfig {
+                name: read_env("APP_NAME", "smartcard-api")?,
+                environment: parse_env("APP_ENV", "development")?,
+                version: env!("CARGO_PKG_VERSION"),
+            },
 
-        let port = port
-            .parse::<u16>()
-            .with_context(|| format!("PORT must be a valid u16, got `{port}`"))?;
+            server: ServerConfig {
+                host: parse_env("HOST", "127.0.0.1")?,
+                port: parse_env("PORT", "8000")?,
+            },
 
-        let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+            log: LogConfig {
+                filter: read_env("RUST_LOG", "info")?,
+                format: parse_env("LOG_FORMAT", "json")?,
+            },
+        };
 
-        Ok(Self { port, host })
+        config.validate()?;
+        Ok(config)
     }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.app.name.is_empty()
+            || self.app.name.len() > 100
+            || !self
+                .app
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphabetic() || byte == b'-' || byte == b'_')
+        {
+            bail!("Invalid APP_NAME");
+        }
+        if self.server.port == 0 {
+            bail!("PORT must be greater than zero");
+        }
+
+        EnvFilter::try_new(&self.log.filter).context("Invalid RUST_LOG configuration")?;
+
+        Ok(())
+    }
+}
+
+impl ServerConfig {
+    pub fn address(&self) -> SocketAddr {
+        SocketAddr::new(self.host, self.port)
+    }
+}
+
+fn read_env(key: &str, default: &str) -> Result<String> {
+    match env::var(key) {
+        Ok(value) => Ok(value),
+        Err(VarError::NotPresent) => Ok(default.to_owned()),
+        Err(VarError::NotUnicode(_)) => {
+            bail!("Environment variable {key} is not valid Unicode")
+        }
+    }
+}
+
+fn parse_env<T: FromStr>(key: &str, default: &str) -> Result<T> {
+    read_env(key, default)?
+        .parse::<T>()
+        .map_err(|_| anyhow::anyhow!("Invalid value for {key}"))
 }
 
 pub fn print_startup_banner(base_url: &str) {
@@ -83,4 +165,68 @@ pub fn print_startup_banner(base_url: &str) {
         style("●").green(),
         style("Ctrl+C").bold()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_config() -> Config {
+        Config {
+            app: ApplicationConfig {
+                name: "smartcard-api".to_owned(),
+                environment: Environment::Testing,
+                version: env!("CARGO_PKG_VERSION"),
+            },
+
+            server: ServerConfig {
+                host: "127.0.0.1".parse().unwrap(),
+                port: 8000,
+            },
+
+            log: LogConfig {
+                filter: "info".to_owned(),
+                format: LogFormat::Json,
+            },
+        }
+    }
+
+    #[test]
+    fn accepts_valid_configuration() {
+        assert!(valid_config().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_application_name() {
+        let mut config = valid_config();
+
+        config.app.name = String::new();
+
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_zero_port() {
+        let mut config = valid_config();
+
+        config.server.port = 0;
+
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_log_filter() {
+        let mut config = valid_config();
+
+        config.log.filter = "[".to_owned();
+
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn builds_server_address() {
+        let config = valid_config();
+
+        assert_eq!(config.server.address().to_string(), "127.0.0.1:8000");
+    }
 }
