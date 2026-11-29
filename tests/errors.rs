@@ -1,92 +1,184 @@
 use axum::{
     Router,
     body::Body,
-    http::{HeaderName, Request, StatusCode, header::CONTENT_TYPE},
+    http::{
+        Request, StatusCode,
+        header::{CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER},
+    },
     middleware::from_fn,
+    response::Response,
     routing::get,
 };
+
 use http_body_util::BodyExt;
 use serde_json::Value;
-use smartcard_backend::error::{AppError, normalize_errors};
 use tower::ServiceExt;
-use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
+
+use smartcard_backend::{
+    config::environment::Environment,
+    error::{AppError, normalize_errors},
+    middlewares::request_id::with_request_ids,
+};
 
 async fn bad_request_handler() -> Result<(), AppError> {
-    Err(AppError::bad_request("The `name` field is required"))
+    Err(AppError::bad_request("The name field is required"))
 }
 
 async fn internal_error_handler() -> Result<(), AppError> {
     Err(AppError::internal())
 }
 
-fn error_test_router() -> Router {
-    let request_id_header = HeaderName::from_static("x-request-id");
-
-    Router::new()
-        .route("/test-bad-request", get(bad_request_handler))
-        .route("/test-internal-error", get(internal_error_handler))
-        .layer(from_fn(normalize_errors))
-        .layer(PropagateRequestIdLayer::new(request_id_header.clone()))
-        .layer(SetRequestIdLayer::new(request_id_header, MakeRequestUuid))
+async fn raw_error_handler() -> (StatusCode, &'static str) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Fictitious internal database error",
+    )
 }
 
-async fn get_error(uri: &str, request_id: &str) -> (StatusCode, String, String, Value) {
+fn error_test_router() -> Router {
+    let router = Router::new()
+        .route("/bad-request", get(bad_request_handler))
+        .route("/internal-error", get(internal_error_handler))
+        .route("/raw-error", get(raw_error_handler))
+        .route(
+            "/retry",
+            get(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(RETRY_AFTER, "60")],
+                    "Internal rate limit information",
+                )
+            }),
+        )
+        .route(
+            "/encoded-error",
+            get(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    [(CONTENT_ENCODING, "gzip")],
+                    "Original representation",
+                )
+            }),
+        )
+        .layer(from_fn(normalize_errors));
+
+    with_request_ids(router, Environment::Testing)
+}
+
+async fn send(uri: &str) -> Response {
     let request = Request::builder()
-        .method("GET")
         .uri(uri)
-        .header("x-request-id", request_id)
+        .header("x-request-id", "error-test-123")
+        .body(Body::empty())
+        .unwrap();
+
+    error_test_router().oneshot(request).await.unwrap()
+}
+
+async fn json_body(response: Response) -> Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn bad_request_returns_public_problem_details() {
+    let response = send("/bad-request").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST,);
+
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json",);
+
+    assert_eq!(response.headers()["x-request-id"], "error-test-123",);
+
+    let body = json_body(response).await;
+
+    assert_eq!(body["status"], 400);
+
+    assert_eq!(body["code"], "INVALID_REQUEST",);
+
+    assert_eq!(body["detail"], "The name field is required",);
+
+    assert_eq!(body["request_id"], "error-test-123",);
+}
+
+#[tokio::test]
+async fn internal_errors_use_generic_details() {
+    let response = send("/internal-error").await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR,);
+
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json",);
+
+    let body = json_body(response).await;
+
+    assert_eq!(body["status"], 500);
+
+    assert_eq!(body["code"], "INTERNAL_ERROR",);
+
+    assert_eq!(body["detail"], "An unexpected error occurred",);
+}
+
+#[tokio::test]
+async fn raw_framework_error_details_are_not_exposed() {
+    let response = send("/raw-error").await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR,);
+
+    let body = json_body(response).await;
+
+    assert_eq!(body["code"], "INTERNAL_ERROR",);
+
+    assert_eq!(body["detail"], "An unexpected error occurred",);
+
+    assert!(
+        !body
+            .to_string()
+            .contains("Fictitious internal database error")
+    );
+}
+
+#[tokio::test]
+async fn retry_after_header_is_preserved() {
+    let response = send("/retry").await;
+
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS,);
+
+    assert_eq!(response.headers()[RETRY_AFTER], "60",);
+
+    let body = json_body(response).await;
+
+    assert_eq!(body["status"], 429);
+
+    assert_eq!(body["code"], "RATE_LIMITED",);
+}
+
+#[tokio::test]
+async fn obsolete_content_encoding_is_removed() {
+    let response = send("/encoded-error").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST,);
+
+    assert!(!response.headers().contains_key(CONTENT_ENCODING));
+
+    let body = json_body(response).await;
+
+    assert_eq!(body["code"], "INVALID_REQUEST",);
+}
+
+#[tokio::test]
+async fn head_error_does_not_contain_a_body() {
+    let request = Request::builder()
+        .method("HEAD")
+        .uri("/unknown")
         .body(Body::empty())
         .unwrap();
 
     let response = error_test_router().oneshot(request).await.unwrap();
 
-    let status = response.status();
-
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-
-    let response_request_id = response
-        .headers()
-        .get("x-request-id")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND,);
 
     let body = response.into_body().collect().await.unwrap().to_bytes();
 
-    let json = serde_json::from_slice(&body).unwrap();
-
-    (status, content_type, response_request_id, json)
-}
-
-#[tokio::test]
-async fn app_bad_request_returns_a_public_json_error() {
-    let (status, content_type, response_request_id, body) =
-        get_error("/test-bad-request", "bad-request-123").await;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(content_type, "application/json");
-    assert_eq!(response_request_id, "bad-request-123");
-
-    assert_eq!(body["error"]["code"], "bad_request");
-    assert_eq!(body["error"]["message"], "The `name` field is required");
-    assert_eq!(body["error"]["request_id"], "bad-request-123");
-}
-
-#[tokio::test]
-async fn app_internal_error_returns_a_generic_json_error() {
-    let (status, content_type, response_request_id, body) =
-        get_error("/test-internal-error", "internal-error-123").await;
-
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(content_type, "application/json");
-    assert_eq!(response_request_id, "internal-error-123");
-
-    assert_eq!(body["error"]["code"], "internal_server_error");
-    assert_eq!(body["error"]["message"], "An unexpected error occurred");
-    assert_eq!(body["error"]["request_id"], "internal-error-123");
+    assert!(body.is_empty());
 }

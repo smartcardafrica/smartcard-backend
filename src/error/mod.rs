@@ -1,102 +1,228 @@
 use axum::{
     Json,
     body::Body,
+    extract::Request,
     http::{
-        HeaderValue, Request, StatusCode,
-        header::{CONTENT_LENGTH, CONTENT_TYPE},
+        HeaderValue, Method, StatusCode,
+        header::{
+            CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
+        },
     },
     middleware::Next,
     response::{IntoResponse, Response},
 };
+
+use opentelemetry::trace::TraceContextExt;
 use serde::{Deserialize, Serialize};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ErrorResponse {
-    pub error: ErrorBody,
-}
+const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 
+/// RFC 9457 Problem Details with SmartCard correlation extensions.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ErrorBody {
+pub struct ProblemDetails {
+    #[serde(rename = "type")]
+    pub problem_type: String,
+
+    pub title: String,
+    pub status: u16,
     pub code: String,
-    pub message: String,
+    pub detail: String,
     pub request_id: String,
+    pub trace_id: String,
 }
 
-impl ErrorResponse {
-    fn new(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        request_id: impl Into<String>,
-    ) -> Self {
-        Self {
-            error: ErrorBody {
-                code: code.into(),
-                message: message.into(),
-                request_id: request_id.into(),
-            },
-        }
-    }
-}
-
+/// Application error containing only public-safe information.
 #[derive(Debug, Clone)]
 pub struct AppError {
     status: StatusCode,
     code: &'static str,
-    // this message must always be intended for the client.
-    message: String,
+    detail: &'static str,
 }
 
 impl AppError {
-    pub fn bad_request(message: impl Into<String>) -> Self {
+    fn new(status: StatusCode, code: &'static str, detail: &'static str) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
-            code: "bad_request",
-            message: message.into(),
+            status,
+            code,
+            detail,
         }
+    }
+
+    pub fn bad_request(detail: &'static str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "INVALID_REQUEST", detail)
     }
 
     pub fn not_found() -> Self {
-        Self {
-            status: StatusCode::NOT_FOUND,
-            code: "not_found",
-            message: "The requested resource was not found".to_owned(),
-        }
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "The requested resource was not found",
+        )
+    }
+
+    pub fn validation(detail: &'static str) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_FAILED",
+            detail,
+        )
     }
 
     pub fn internal() -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: "internal_server_error",
-            message: "An unexpected error occurred".to_owned(),
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "An unexpected error occurred",
+        )
+    }
+
+    pub fn unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "The service is temporarily unavailable",
+        )
+    }
+
+    pub fn timeout() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "REQUEST_TIMEOUT",
+            "The request exceeded its processing time limit",
+        )
+    }
+
+    /// Maps framework-generated HTTP errors to public application errors.
+    pub fn from_status(status: StatusCode) -> Self {
+        match status {
+            StatusCode::BAD_REQUEST => Self::bad_request("The request is invalid"),
+
+            StatusCode::UNAUTHORIZED => {
+                Self::new(status, "AUTH_REQUIRED", "Authentication is required")
+            }
+
+            StatusCode::FORBIDDEN => {
+                Self::new(status, "FORBIDDEN", "Access to this resource is forbidden")
+            }
+
+            StatusCode::NOT_FOUND => Self::not_found(),
+
+            StatusCode::METHOD_NOT_ALLOWED => Self::new(
+                status,
+                "METHOD_NOT_ALLOWED",
+                "The HTTP method is not allowed for this resource",
+            ),
+
+            StatusCode::REQUEST_TIMEOUT => Self::new(
+                status,
+                "REQUEST_TIMEOUT",
+                "The request could not be received in time",
+            ),
+
+            StatusCode::CONFLICT => Self::new(
+                status,
+                "INVALID_STATE",
+                "The request conflicts with the current resource state",
+            ),
+
+            StatusCode::PAYLOAD_TOO_LARGE => Self::new(
+                status,
+                "PAYLOAD_TOO_LARGE",
+                "The request body exceeds the allowed size",
+            ),
+
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => Self::new(
+                status,
+                "UNSUPPORTED_MEDIA_TYPE",
+                "The request media type is not supported",
+            ),
+
+            StatusCode::UNPROCESSABLE_ENTITY => {
+                Self::validation("The request data failed validation")
+            }
+
+            StatusCode::TOO_MANY_REQUESTS => Self::new(status, "RATE_LIMITED", "Too many requests"),
+
+            StatusCode::SERVICE_UNAVAILABLE => Self::unavailable(),
+
+            _ if status.is_server_error() => {
+                Self::new(status, "INTERNAL_ERROR", "An unexpected error occurred")
+            }
+
+            _ => Self::new(status, "HTTP_ERROR", "The request could not be completed"),
+        }
+    }
+
+    /// Builds a public problem representation.
+    fn problem(&self, request_id: String, trace_id: String) -> ProblemDetails {
+        ProblemDetails {
+            problem_type: "about:blank".to_owned(),
+
+            title: self
+                .status
+                .canonical_reason()
+                .unwrap_or("HTTP Error")
+                .to_owned(),
+
+            status: self.status.as_u16(),
+
+            code: self.code.to_owned(),
+            detail: self.detail.to_owned(),
+            request_id,
+            trace_id,
         }
     }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let body = ErrorResponse::new(
-            self.code,
-            self.message.clone(),
-            // the middleware will replace this value with the real request ID.
-            "unknown",
-        );
+        let problem = self.problem("unknown".to_owned(), "unknown".to_owned());
 
-        let mut response = (self.status, Json(body)).into_response();
-        // the middleware get these metadata without having to decode the response body.
+        let mut response = (self.status, Json(problem)).into_response();
+
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_CONTENT_TYPE));
+
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+        // Preserve typed metadata for the error normalization middleware.
         response.extensions_mut().insert(self);
 
         response
     }
 }
 
-pub async fn normalize_errors(request: Request<Body>, next: Next) -> Response {
+/// Retrieves the current OpenTelemetry trace ID when available.
+fn current_trace_id() -> Option<String> {
+    let context = tracing::Span::current().context();
+
+    let span = context.span();
+    let span_context = span.span_context();
+
+    span_context
+        .is_valid()
+        .then(|| span_context.trace_id().to_string())
+}
+
+/// Normalizes application and framework errors into Problem Details.
+///
+/// Request ID middleware and HTTP telemetry must wrap this middleware.
+pub async fn normalize_errors(request: Request, next: Next) -> Response {
+    let is_head = request.method() == Method::HEAD;
+
     let request_id = request
         .headers()
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("unknown")
         .to_owned();
+
+    let trace_id = current_trace_id().unwrap_or_else(|| request_id.clone());
 
     let response = next.run(request).await;
     let status = response.status();
@@ -105,43 +231,43 @@ pub async fn normalize_errors(request: Request<Body>, next: Next) -> Response {
         return response;
     }
 
-    let (code, message) = response
+    // Never reuse framework error bodies or internal error messages.
+    let error = response
         .extensions()
         .get::<AppError>()
-        .map(|error| (error.code.to_owned(), error.message.clone()))
-        .unwrap_or_else(|| default_error(status));
+        .filter(|error| error.status == status)
+        .cloned()
+        .unwrap_or_else(|| AppError::from_status(status));
 
-    let error_response = ErrorResponse::new(code, message, request_id);
+    let problem = error.problem(request_id, trace_id);
 
-    // We keep the status and headers of the original response, notably Allow for 405 responses.
     let (mut parts, _) = response.into_parts();
+
+    // Remove representation metadata belonging to the original body.
+    for header in [CONTENT_LENGTH, CONTENT_ENCODING, CONTENT_RANGE, ETAG] {
+        parts.headers.remove(header);
+    }
+
+    for header in ["content-digest", "repr-digest", "digest", "content-md5"] {
+        parts.headers.remove(header);
+    }
+
+    // Preserve protocol headers such as Allow and Retry-After.
+    parts
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static(PROBLEM_CONTENT_TYPE));
 
     parts
         .headers
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
-    // the old body is replaced with a new JSON body.
-    parts.headers.remove(CONTENT_LENGTH);
-
-    Response::from_parts(parts, Json(error_response).into_response().into_body())
-}
-
-fn default_error(status: StatusCode) -> (String, String) {
-    let (code, message) = match status {
-        StatusCode::BAD_REQUEST => ("bad_request", "The request is invalid"),
-        StatusCode::NOT_FOUND => ("not_found", "The requested resource was not found"),
-        StatusCode::METHOD_NOT_ALLOWED => (
-            "method_not_allowed",
-            "The HTTP method is not allowed for this resource",
-        ),
-        _ if status.is_server_error() => ("internal_server_error", "An unexpected error occurred"),
-        _ => (
-            "http_error",
-            status.canonical_reason().unwrap_or("HTTP error"),
-        ),
+    let body = if is_head {
+        Body::empty()
+    } else {
+        Json(problem).into_response().into_body()
     };
 
-    (code.to_owned(), message.to_owned())
+    Response::from_parts(parts, body)
 }
 
 #[cfg(test)]
@@ -149,19 +275,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn internal_errors_do_not_expose_implementation_details() {
+    fn internal_errors_use_generic_public_details() {
         let error = AppError::internal();
 
-        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(error.code, "internal_server_error");
-        assert_eq!(error.message, "An unexpected error occurred");
+        let problem = error.problem("request-123".to_owned(), "trace-123".to_owned());
+
+        assert_eq!(problem.status, 500);
+        assert_eq!(problem.code, "INTERNAL_ERROR");
+        assert_eq!(problem.detail, "An unexpected error occurred",);
     }
 
     #[test]
-    fn unknown_routes_have_a_public_not_found_message() {
-        let (code, message) = default_error(StatusCode::NOT_FOUND);
+    fn unknown_routes_map_to_not_found() {
+        let error = AppError::from_status(StatusCode::NOT_FOUND);
 
-        assert_eq!(code, "not_found");
-        assert_eq!(message, "The requested resource was not found");
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn framework_errors_preserve_the_http_status() {
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::METHOD_NOT_ALLOWED,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(AppError::from_status(status).status, status,);
+        }
     }
 }

@@ -4,7 +4,7 @@ use axum::{Json, debug_handler, http::StatusCode};
 #[debug_handler]
 #[utoipa::path(
     get,
-    path = "/hello",
+    path = "/api/v1/hello",
     tag = "hello",
     responses(
         (

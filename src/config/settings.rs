@@ -1,3 +1,4 @@
+use super::http::HttpConfig;
 use anyhow::{Context, Result, bail};
 use console::style;
 use std::{
@@ -14,6 +15,7 @@ use super::{environment::Environment, log::LogFormat};
 pub struct Config {
     pub app: ApplicationConfig,
     pub server: ServerConfig,
+    pub http: HttpConfig,
     pub log: LogConfig,
     pub telemetry: TelemetryConfig,
 }
@@ -40,11 +42,17 @@ pub struct LogConfig {
 impl Config {
     pub fn from_env() -> Result<Self> {
         let app_name = read_env("APP_NAME", "smartcard-api")?;
+
+        let environment: Environment = parse_env("APP_ENV", "development")?;
+
         let telemetry = TelemetryConfig::from_env(&app_name)?;
+
+        let http = HttpConfig::from_env(environment)?;
+
         let config = Self {
             app: ApplicationConfig {
                 name: app_name,
-                environment: parse_env("APP_ENV", "development")?,
+                environment,
                 version: env!("CARGO_PKG_VERSION"),
             },
 
@@ -53,14 +61,18 @@ impl Config {
                 port: parse_env("PORT", "8000")?,
             },
 
+            http,
+
             log: LogConfig {
                 filter: read_env("RUST_LOG", "info")?,
                 format: parse_env("LOG_FORMAT", "json")?,
             },
+
             telemetry,
         };
 
         config.validate()?;
+
         Ok(config)
     }
 
@@ -80,12 +92,41 @@ impl Config {
         }
 
         EnvFilter::try_new(&self.log.filter).context("Invalid RUST_LOG configuration")?;
+        self.http.validate(self.app.environment)?;
         self.telemetry.validate()?;
 
         if self.telemetry.metrics.enabled && self.telemetry.metrics.port == self.server.port {
             bail!("METRICS_PORT must differ from PORT");
         }
         Ok(())
+    }
+
+    /// Returns deterministic configuration without reading environment variables.
+    pub fn for_testing() -> Self {
+        Self {
+            app: ApplicationConfig {
+                name: "smartcard-api".to_owned(),
+                environment: Environment::Testing,
+                version: env!("CARGO_PKG_VERSION"),
+            },
+
+            server: ServerConfig {
+                host: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                port: 8000,
+            },
+
+            http: HttpConfig::for_environment(Environment::Testing),
+
+            log: LogConfig {
+                filter: "info".to_owned(),
+                format: LogFormat::Json,
+            },
+
+            telemetry: TelemetryConfig {
+                enabled: false,
+                ..Default::default()
+            },
+        }
     }
 }
 
@@ -112,8 +153,8 @@ pub(super) fn parse_env<T: FromStr>(key: &str, default: &str) -> Result<T> {
 }
 
 pub fn print_startup_banner(base_url: &str) {
-    let swagger_url = format!("{base_url}/swagger-ui/");
-    let openapi_url = format!("{base_url}/api-docs/openapi.json");
+    let swagger_url = format!("{base_url}/docs/");
+    let openapi_url = format!("{base_url}/api/v1/openapi.json");
 
     println!();
 
@@ -181,24 +222,7 @@ mod tests {
     use super::*;
 
     fn valid_config() -> Config {
-        Config {
-            app: ApplicationConfig {
-                name: "smartcard-api".to_owned(),
-                environment: Environment::Testing,
-                version: env!("CARGO_PKG_VERSION"),
-            },
-
-            server: ServerConfig {
-                host: "127.0.0.1".parse().unwrap(),
-                port: 8000,
-            },
-
-            log: LogConfig {
-                filter: "info".to_owned(),
-                format: LogFormat::Json,
-            },
-            telemetry: TelemetryConfig::default(),
-        }
+        Config::for_testing()
     }
 
     #[test]
@@ -244,6 +268,7 @@ mod tests {
     fn rejects_metrics_port_conflict() {
         let mut config = valid_config();
 
+        config.telemetry.enabled = true;
         config.telemetry.metrics.enabled = true;
         config.telemetry.metrics.port = config.server.port;
 

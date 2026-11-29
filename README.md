@@ -13,118 +13,141 @@ Axum Forge is not required to build, test, or run this application.
 
 ## Quick start
 
-Create a local configuration file:
+Create a local configuration file if it does not exist:
 
 ```bash
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
-Start the server:
+Start the application:
 
 ```bash
 cargo run
 ```
 
-Available endpoints:
+### HTTP endpoints
 
 | Endpoint | Description |
 |---|---|
-| `GET /hello` | Returns a greeting message |
-| `GET /health` | Returns the application health status |
-| `GET /swagger-ui/` | Opens Swagger UI |
-| `GET /api-docs/openapi.json` | Returns the OpenAPI document |
+| GET /api/v1/hello | Returns a greeting message |
+| GET /health/live | Reports process liveness |
+| GET /health/ready | Reports application readiness |
+| GET /swagger-ui/ | Opens Swagger UI in development |
+| GET /api-docs/openapi.json | Returns the OpenAPI document in development |
 
-With the default configuration, Swagger UI is available at:
+The default application address is:
 
-```text
-http://127.0.0.1:3030/swagger-ui/
-```
+http://127.0.0.1:8000
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
-| `HOST` | `0.0.0.0` | Address on which the server listens |
-| `PORT` | `3030` | TCP port used by the server |
-| `RUST_LOG` | `info` | Tracing filter, such as `info`, `debug`, or `trace` |
-| `LOG_FORMAT` | `json` | Log format: `json` or `pretty` |
+| APP_NAME | smartcard-api | Application name |
+| APP_ENV | development | Application environment |
+| HOST | 127.0.0.1 | HTTP listener address |
+| PORT | 8000 | HTTP listener port |
+| RUST_LOG | info | Tracing filter |
+| LOG_FORMAT | json | Local logging format |
+| HTTP_REQUEST_TIMEOUT_SECS | 30 | Handler response deadline |
+| HTTP_SHUTDOWN_TIMEOUT_SECS | 35 | HTTP shutdown drain deadline |
+| HTTP_MAX_BODY_BYTES | 1048576 | Request body limit |
+| CORS_ALLOWED_ORIGINS | Empty | Comma-separated allowed origins |
 
-The provided `.env.example` contains:
+The application validates its configuration before startup.
 
-```dotenv
-HOST=0.0.0.0
-PORT=3030
-RUST_LOG=info
-LOG_FORMAT=pretty
-```
+Supported environments are development, testing, staging and production.
 
-`HOST=0.0.0.0` is a listening address. For local browser access, use
-`127.0.0.1`.
+## API conventions
 
-## Logging
+Business endpoints use the `/api/v1` prefix.
 
-Use colored, human-readable logs during development:
+Operational health endpoints remain outside the versioned API.
 
-```bash
-LOG_FORMAT=pretty RUST_LOG=info cargo run
-```
+Successful JSON responses use `application/json`.
 
-Use structured JSON logs for production or log collectors:
-
-```bash
-LOG_FORMAT=json RUST_LOG=info cargo run
-```
-
-HTTP logs contain the request ID, method, matched route, direct peer IP,
-response status, and latency.
-
-The application does not log request bodies, cookies, authorization headers,
-or query strings. `X-Forwarded-For` is not trusted automatically.
-
-## Request IDs
-
-The server preserves an incoming `x-request-id` or generates one when it is
-missing:
-
-```bash
-curl -i \
-  -H 'x-request-id: demo-123' \
-  http://127.0.0.1:3030/hello
-```
-
-The same identifier is included in the response headers and HTTP logs.
+Error responses use `application/problem+json`, following RFC 9457.
 
 ## Error responses
 
-Errors are returned as JSON:
+Example:
 
 ```json
 {
-  "error": {
-    "code": "not_found",
-    "message": "The requested resource was not found",
-    "request_id": "demo-123"
-  }
+  "type": "urn:smartcard:problem:not_found",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "The requested resource was not found",
+  "code": "NOT_FOUND",
+  "request_id": "demo-123"
 }
 ```
 
-For example:
+A valid OpenTelemetry trace ID is included when available.
 
-```bash
-curl -i \
-  -H 'x-request-id: demo-123' \
-  http://127.0.0.1:3030/unknown-route
-```
+Internal errors must never expose database errors, credentials,
+stack traces or infrastructure details.
 
-Standard error codes include:
+## Request correlation
 
-- `bad_request` for HTTP `400`;
-- `not_found` for HTTP `404`;
-- `method_not_allowed` for HTTP `405`;
-- `internal_server_error` for HTTP `500`.
+Every application response contains an `x-request-id` header.
 
-Internal errors always use a generic public message. Sensitive
-implementation details must not be returned to the client.
+Development and testing environments preserve valid incoming
+request IDs.
+
+Staging and production generate new request IDs at the public
+application boundary.
+
+Untrusted distributed tracing headers are removed in public
+environments.
+
+## HTTP security
+
+The application provides:
+
+- Exact-origin CORS configuration.
+- Request body size limits.
+- Handler response deadlines.
+- Standard security headers.
+- Non-cacheable application responses.
+- Typed request validation.
+- Standardized error responses.
+
+Swagger UI and the OpenAPI endpoint are disabled in staging
+and production.
+
+Cross-origin credentials are disabled. Authentication and CSRF
+protection are separate security concerns.
+
+## Health checks
+
+`GET /health/live` reports whether the HTTP process is responding.
+
+`GET /health/ready` reports whether the application is ready
+to receive traffic.
+
+Readiness is disabled during startup and shutdown.
+
+Observability backend availability is not required for readiness.
+
+Database readiness checks will be introduced with PostgreSQL.
+
+## Graceful shutdown
+
+The application supports CTRL+C and SIGTERM.
+
+During shutdown, the application:
+
+1. Marks itself as not ready.
+2. Stops accepting new connections.
+3. Waits for active HTTP connections within the drain deadline.
+4. Shuts down observability exporters.
+5. Terminates the process.
+
+A request timeout does not guarantee that a business operation
+was rolled back.
+
+HTTP deadlines do not bound every streaming or blocking operation.
 
 ## Development with automatic restart
 
