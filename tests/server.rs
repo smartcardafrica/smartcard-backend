@@ -68,7 +68,6 @@ async fn liveness_is_independent_of_readiness() {
 #[tokio::test]
 async fn readiness_reflects_application_lifecycle() {
     let context = context_for(Environment::Testing);
-
     let app = application(context.clone());
 
     for (ready, expected_status) in [
@@ -76,11 +75,7 @@ async fn readiness_reflects_application_lifecycle() {
         (true, StatusCode::OK),
         (false, StatusCode::SERVICE_UNAVAILABLE),
     ] {
-        if ready {
-            context.set_ready(true);
-        } else {
-            context.set_ready(false);
-        }
+        context.set_ready(ready);
 
         let request = Request::builder()
             .uri("/health/ready")
@@ -90,18 +85,27 @@ async fn readiness_reflects_application_lifecycle() {
 
         let response = app.clone().oneshot(request).await.unwrap();
 
-        assert_eq!(response.status(), expected_status,);
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
 
-        assert_eq!(response.headers()[CACHE_CONTROL], "no-store",);
+        if ready {
+            assert_eq!(response.headers()[CONTENT_TYPE], "application/json",);
 
-        if !ready {
+            let body = decode_json(response).await;
+
+            assert_eq!(body["is_healthy"], true);
+            assert_eq!(body["status"], 200);
+            assert_eq!(body["message"], "The application is ready");
+        } else {
             assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json",);
 
             let body = decode_json(response).await;
 
-            assert_eq!(body["code"], "SERVICE_NOT_READY",);
-
-            assert_eq!(body["request_id"], "readiness-check",);
+            assert_eq!(body["type"], "about:blank");
+            assert_eq!(body["status"], 503);
+            assert_eq!(body["code"], "SERVICE_UNAVAILABLE");
+            assert_eq!(body["detail"], "The service is temporarily unavailable",);
+            assert_eq!(body["request_id"], "readiness-check");
         }
     }
 }
@@ -109,14 +113,78 @@ async fn readiness_reflects_application_lifecycle() {
 #[tokio::test]
 async fn documentation_is_disabled_in_public_environments() {
     for environment in [Environment::Staging, Environment::Production] {
-        let app = application(context_for(environment));
+        let mut config = Config::for_testing();
 
-        for path in ["/swagger-ui/", "/api-docs/openapi.json"] {
+        config.app.environment = environment;
+        config.http = HttpConfig::for_environment(environment);
+
+        let app = application(AppContext::new(config));
+
+        for path in ["/docs", "/docs/", "/api/v1/openapi.json"] {
             let request = Request::builder().uri(path).body(Body::empty()).unwrap();
 
             let response = app.clone().oneshot(request).await.unwrap();
 
-            assert_eq!(response.status(), StatusCode::NOT_FOUND,);
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "Documentation must not be exposed at {path}",
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn documentation_can_be_disabled_in_development() {
+    let mut config = Config::for_testing();
+
+    config.app.environment = Environment::Development;
+
+    config.http = HttpConfig {
+        docs_enabled: false,
+        ..HttpConfig::for_environment(Environment::Development)
+    };
+
+    let app = application(AppContext::new(config));
+
+    for path in ["/docs", "/docs/", "/api/v1/openapi.json"] {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+
+        let response = app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "Documentation must be disabled at {path}",
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_environments_never_expose_documentation() {
+    for environment in [Environment::Staging, Environment::Production] {
+        let mut config = Config::for_testing();
+
+        config.app.environment = environment;
+
+        // Intentionally bypass startup configuration validation.
+        config.http = HttpConfig {
+            docs_enabled: true,
+            ..HttpConfig::for_environment(environment)
+        };
+
+        let app = application(AppContext::new(config));
+
+        for path in ["/docs", "/docs/", "/api/v1/openapi.json"] {
+            let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+
+            let response = app.clone().oneshot(request).await.unwrap();
+
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "Public documentation must remain disabled at {path}",
+            );
         }
     }
 }
@@ -138,22 +206,49 @@ async fn old_unversioned_routes_are_not_exposed() {
 async fn security_headers_are_present_on_success_and_error() {
     let app = application(context_for(Environment::Testing));
 
-    for path in ["/api/v1/hello", "/unknown-route"] {
+    for (path, expected_status) in [
+        ("/api/v1/hello", StatusCode::OK),
+        ("/unknown-route", StatusCode::NOT_FOUND),
+    ] {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
 
         let response = app.clone().oneshot(request).await.unwrap();
 
+        assert_eq!(response.status(), expected_status);
+
         let headers = response.headers();
 
-        assert_eq!(headers["x-content-type-options"], "nosniff",);
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
 
-        assert_eq!(headers["x-frame-options"], "DENY",);
+        assert_eq!(
+            headers["permissions-policy"],
+            "camera=(), microphone=(), geolocation=()",
+        );
 
-        assert_eq!(headers["referrer-policy"], "no-referrer",);
+        assert_eq!(headers[CACHE_CONTROL], "no-store");
 
-        assert_eq!(headers["content-security-policy"], "frame-ancestors 'none'",);
+        let csp = headers["content-security-policy"].to_str().unwrap();
 
-        assert_eq!(headers[CACHE_CONTROL], "no-store",);
+        // Validate the complete restrictive CSP policy.
+        let mut directives: Vec<&str> = csp
+            .split(';')
+            .map(str::trim)
+            .filter(|directive| !directive.is_empty())
+            .collect();
+
+        directives.sort_unstable();
+
+        assert_eq!(
+            directives,
+            vec![
+                "base-uri 'none'",
+                "default-src 'none'",
+                "form-action 'none'",
+                "frame-ancestors 'none'",
+            ],
+        );
     }
 }
 
@@ -351,7 +446,7 @@ async fn rejects_invalid_json_payloads() {
     let app = validation_router(&HttpConfig::for_environment(Environment::Testing));
 
     let cases = [
-        (r#"{"name":"#, StatusCode::BAD_REQUEST, "BAD_REQUEST"),
+        (r#"{"name":"#, StatusCode::BAD_REQUEST, "INVALID_REQUEST"),
         (
             r#"{}"#,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -400,7 +495,12 @@ async fn rejects_invalid_json_payloads() {
 
         let body = decode_json(response).await;
 
-        assert_eq!(body["code"], expected_code);
+        assert_eq!(
+            body["code"], expected_code,
+            "Unexpected error code for payload: {payload}",
+        );
+
+        assert_eq!(body["type"], "about:blank");
         assert_eq!(body["status"], expected_status.as_u16());
         assert_eq!(body["request_id"], "validation-check");
     }
