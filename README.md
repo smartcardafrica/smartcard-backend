@@ -160,3 +160,50 @@ cargo fmt --all -- --check
 cargo check --all-targets --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 ```
+
+## Observability
+
+The application provides three observability signals:
+
+- HTTP and business logs through safe-http-telemetry and Grafana Loki.
+- Prometheus metrics through a dedicated private HTTP server.
+- Distributed traces through OpenTelemetry, OTLP and Grafana Tempo.
+
+### Local observability stack
+
+Set the Grafana administrator password before starting the stack:
+
+```bash
+read -rsp 'Grafana admin password: ' GRAFANA_ADMIN_PASSWORD
+echo
+export GRAFANA_ADMIN_PASSWORD
+```
+
+Start the services:
+
+```bash
+docker compose \
+    -f infrastructure/observability/compose.yml \
+    up -d
+```
+
+Enable the required exporters in the local `.env` file.
+
+### Local endpoints
+
+| Service | URL |
+|---|---|
+| Application | http://127.0.0.1:8000 |
+| Swagger UI | http://127.0.0.1:8000/swagger-ui/ |
+| Application metrics | http://127.0.0.1:9091/metrics |
+| Prometheus | http://127.0.0.1:9090 |
+| Grafana | http://127.0.0.1:3000 |
+| Loki | http://127.0.0.1:3100 |
+| Tempo | http://127.0.0.1:3200 |
+
+The observability stack is intended for local Linux development.
+
+Do not expose unauthenticated observability endpoints publicly.
+
+Never include credentials, session tokens, activation codes or
+private customer data in application logs or trace attributes.

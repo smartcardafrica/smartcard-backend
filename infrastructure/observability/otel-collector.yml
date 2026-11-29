@@ -1,0 +1,45 @@
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+
+  batch:
+    timeout: 1s
+    send_batch_size: 256
+    send_batch_max_size: 512
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+
+    tls:
+      insecure: true
+
+    sending_queue:
+      enabled: true
+      queue_size: 128
+
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 30s
+
+service:
+  pipelines:
+    traces:
+      receivers:
+        - otlp
+
+      processors:
+        - memory_limiter
+        - batch
+
+      exporters:
+        - otlp/tempo

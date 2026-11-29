@@ -14,7 +14,14 @@ use axum::{Json, debug_handler, http::StatusCode};
         )
     )
 )]
+
 pub async fn hello_handler() -> (StatusCode, Json<MessageResponse>) {
+    tracing::info!(
+        operation = "hello",
+        outcome = "success",
+        "Greeting requested"
+    );
+
     (
         StatusCode::OK,
         Json(MessageResponse {
