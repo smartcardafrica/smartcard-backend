@@ -2,7 +2,10 @@ use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Context, Result};
 use axum::Router;
+use std::time::Duration;
 use tokio::net::TcpListener;
+
+use smartcard_infrastructure::database;
 
 use crate::{
     config::{
@@ -34,8 +37,11 @@ impl App {
         // Load and validate configuration before binding listeners.
         let config = Config::from_env()?;
 
-        // Initialize shared application state.
-        let context = AppContext::new(config.clone());
+        // Initialize mandatory PostgreSQL resources before binding listeners.
+        let pool = database::connect(&config.database).await?;
+
+        // Create application state with the validated database pool.
+        let context = AppContext::with_database(config.clone(), pool.clone());
 
         let address = config.server.address();
 
@@ -66,6 +72,8 @@ impl App {
             metrics_enabled = config.telemetry.metrics.enabled,
             otlp_enabled = config.telemetry.otlp.enabled,
             docs_enabled = config.http.docs_enabled,
+            database_max_connections = config.database.max_connections,
+            database_min_connections = config.database.min_connections,
             "SmartCard API initialized"
         );
 
@@ -81,6 +89,12 @@ impl App {
         let result = server::serve(listener, router, context, server::shutdown_signal()).await;
 
         tracing::info!("SmartCard API stopping");
+
+        if database::shutdown(&pool, Duration::from_secs(5)).await {
+            tracing::info!("PostgreSQL pool closed");
+        } else {
+            tracing::warn!("PostgreSQL pool shutdown deadline exceeded");
+        }
 
         // Always release telemetry resources after serving traffic.
         runtime.shutdown().await;

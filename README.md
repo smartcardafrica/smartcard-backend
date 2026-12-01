@@ -32,8 +32,8 @@ cargo run
 | GET /api/v1/hello | Returns a greeting message |
 | GET /health/live | Reports process liveness |
 | GET /health/ready | Reports application readiness |
-| GET /swagger-ui/ | Opens Swagger UI in development |
-| GET /api-docs/openapi.json | Returns the OpenAPI document in development |
+| GET /docs/ | Opens Swagger UI in development |
+| GET /api/v1/openapi.json | Returns the OpenAPI document in development |
 
 The default application address is:
 
@@ -49,10 +49,10 @@ http://127.0.0.1:8000
 | PORT | 8000 | HTTP listener port |
 | RUST_LOG | info | Tracing filter |
 | LOG_FORMAT | json | Local logging format |
-| HTTP_REQUEST_TIMEOUT_SECS | 30 | Handler response deadline |
-| HTTP_SHUTDOWN_TIMEOUT_SECS | 35 | HTTP shutdown drain deadline |
-| HTTP_MAX_BODY_BYTES | 1048576 | Request body limit |
-| CORS_ALLOWED_ORIGINS | Empty | Comma-separated allowed origins |
+| HTTP_REQUEST_TIMEOUT_SECS | 15 | Handler response deadline |
+| HTTP_SHUTDOWN_TIMEOUT_SECS | 20 | HTTP shutdown drain deadline |
+| HTTP_MAX_BODY_BYTES | 262144 | Request body limit |
+| HTTP_CORS_ALLOWED_ORIGINS | Empty | Comma-separated allowed origins |
 
 The application validates its configuration before startup.
 
@@ -74,7 +74,7 @@ Example:
 
 ```json
 {
-  "type": "urn:smartcard:problem:not_found",
+  "type": about:blank,
   "title": "Not Found",
   "status": 404,
   "detail": "The requested resource was not found",
@@ -173,7 +173,7 @@ This is an automatic restart, not state-preserving hot reload.
 Run all tests:
 
 ```bash
-cargo test --all-targets
+cargo test --workspace
 ```
 
 Run the formatting, compilation, and Clippy checks:
@@ -230,3 +230,35 @@ Do not expose unauthenticated observability endpoints publicly.
 
 Never include credentials, session tokens, activation codes or
 private customer data in application logs or trace attributes.
+
+## PostgreSQL
+
+The API requires PostgreSQL and the database foundation migrations
+before startup.
+
+Start the local database:
+
+    docker compose --env-file .env.postgres \
+        -f infrastructure/postgres/compose.yml \
+        up -d --wait
+
+Apply migrations using the dedicated migration role:
+
+    DATABASE_URL="$MIGRATION_DATABASE_URL" \
+        sqlx migrate run --source migrations
+
+Configure DATABASE_URL with the restricted smartcard_api role.
+
+Run the API:
+
+    cargo run -p smartcard-backend
+
+Run isolated PostgreSQL integration tests:
+
+    ./scripts/test-database.sh
+
+Database failures affect application readiness but do not
+directly affect process liveness.
+
+Never use the PostgreSQL administrator or migration role
+for normal API traffic.

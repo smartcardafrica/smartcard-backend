@@ -1,0 +1,13 @@
+[package]
+name = "smartcard-application"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+smartcard-domain.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

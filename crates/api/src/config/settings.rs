@@ -8,6 +8,7 @@ use std::{
 };
 use tracing_subscriber::EnvFilter;
 
+use super::database::{self, DatabaseConfig};
 use super::telemetry::settings::TelemetryConfig;
 use super::{environment::Environment, log::LogFormat};
 
@@ -18,6 +19,7 @@ pub struct Config {
     pub http: HttpConfig,
     pub log: LogConfig,
     pub telemetry: TelemetryConfig,
+    pub database: DatabaseConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +50,7 @@ impl Config {
         let telemetry = TelemetryConfig::from_env(&app_name)?;
 
         let http = HttpConfig::from_env(environment)?;
+        let database = database::from_env()?;
 
         let config = Self {
             app: ApplicationConfig {
@@ -69,6 +72,7 @@ impl Config {
             },
 
             telemetry,
+            database,
         };
 
         config.validate()?;
@@ -98,6 +102,16 @@ impl Config {
         if self.telemetry.metrics.enabled && self.telemetry.metrics.port == self.server.port {
             bail!("METRICS_PORT must differ from PORT");
         }
+
+        let public_environment =
+            self.app.environment.is_production() || self.app.environment.is_staging();
+
+        self.database.validate(public_environment)?;
+
+        anyhow::ensure!(
+            self.database.readiness_timeout < self.http.request_timeout,
+            "Database readiness timeout must be shorter than HTTP request timeout"
+        );
         Ok(())
     }
 
@@ -126,6 +140,8 @@ impl Config {
                 enabled: false,
                 ..Default::default()
             },
+
+            database: DatabaseConfig::for_testing(),
         }
     }
 }

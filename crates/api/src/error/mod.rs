@@ -174,6 +174,33 @@ impl AppError {
             trace_id,
         }
     }
+
+    /// Converts database failures without exposing SQL details.
+    pub fn from_database(error: sqlx::Error) -> Self {
+        let unavailable = match &error {
+            sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+            | sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_) => true,
+
+            sqlx::Error::Database(database_error) => database_error.code().is_some_and(|code| {
+                code.starts_with("08")
+                    || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "53300")
+            }),
+
+            _ => false,
+        };
+
+        if unavailable {
+            tracing::warn!("Database operation unavailable");
+
+            Self::unavailable()
+        } else {
+            tracing::error!("Database operation failed");
+
+            Self::internal()
+        }
+    }
 }
 
 impl IntoResponse for AppError {
@@ -305,5 +332,28 @@ mod tests {
         ] {
             assert_eq!(AppError::from_status(status).status, status,);
         }
+    }
+
+    #[test]
+    fn database_pool_timeout_maps_to_service_unavailable() {
+        let error = AppError::from_database(sqlx::Error::PoolTimedOut);
+
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.code, "SERVICE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn closed_database_pool_maps_to_service_unavailable() {
+        let error = AppError::from_database(sqlx::Error::PoolClosed);
+
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn unexpected_database_errors_hide_internal_details() {
+        let error = AppError::from_database(sqlx::Error::RowNotFound);
+
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code, "INTERNAL_ERROR");
     }
 }

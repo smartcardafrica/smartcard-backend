@@ -45,7 +45,7 @@ pub async fn live_handler() -> Json<HealthResponse> {
 pub async fn ready_handler(
     State(context): State<AppContext>,
 ) -> Result<Json<HealthResponse>, AppError> {
-    if !context.is_ready() {
+    if !context.check_readiness().await {
         return Err(AppError::unavailable());
     }
 
