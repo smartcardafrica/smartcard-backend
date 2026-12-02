@@ -6,10 +6,11 @@ An Axum application generated with
 ## Requirements
 
 - a stable Rust toolchain with Rust 2024 edition support;
-- [watchexec](https://github.com/watchexec/watchexec), only if you want to
-  use the optional `cargo dev` command.
-
-Axum Forge is not required to build, test, or run this application.
+- Docker with the Compose plugin, for PostgreSQL and observability;
+- [SQLx CLI](https://crates.io/crates/sqlx-cli) 0.8.6, to apply migrations;
+- [watchexec](https://github.com/watchexec/watchexec), only for optional
+  automatic restarts;
+- Axum Forge is not required to build, test, or run this application.
 
 ## Quick start
 
@@ -27,12 +28,12 @@ cargo run
 
 ### HTTP endpoints
 
-| Endpoint | Description |
-|---|---|
-| GET /api/v1/hello | Returns a greeting message |
-| GET /health/live | Reports process liveness |
-| GET /health/ready | Reports application readiness |
-| GET /docs/ | Opens Swagger UI in development |
+| Endpoint                 | Description                                 |
+| ------------------------ | ------------------------------------------- |
+| GET /api/v1/hello        | Returns a greeting message                  |
+| GET /health/live         | Reports process liveness                    |
+| GET /health/ready        | Reports application readiness               |
+| GET /docs/               | Opens Swagger UI in development             |
 | GET /api/v1/openapi.json | Returns the OpenAPI document in development |
 
 The default application address is:
@@ -41,18 +42,27 @@ http://127.0.0.1:8000
 
 ## Configuration
 
-| Variable | Default | Description |
-|---|---|---|
-| APP_NAME | smartcard-api | Application name |
-| APP_ENV | development | Application environment |
-| HOST | 127.0.0.1 | HTTP listener address |
-| PORT | 8000 | HTTP listener port |
-| RUST_LOG | info | Tracing filter |
-| LOG_FORMAT | json | Local logging format |
-| HTTP_REQUEST_TIMEOUT_SECS | 15 | Handler response deadline |
-| HTTP_SHUTDOWN_TIMEOUT_SECS | 20 | HTTP shutdown drain deadline |
-| HTTP_MAX_BODY_BYTES | 262144 | Request body limit |
-| HTTP_CORS_ALLOWED_ORIGINS | Empty | Comma-separated allowed origins |
+| Variable                   | Default                         | Description                                                |
+| -------------------------- | ------------------------------- | ---------------------------------------------------------- |
+| APP_NAME                   | smartcard-api                   | Application name                                           |
+| APP_ENV                    | development                     | Application environment                                    |
+| HOST                       | 127.0.0.1                       | HTTP listener address                                      |
+| PORT                       | 8000                            | HTTP listener port                                         |
+| RUST_LOG                   | info                            | Tracing filter                                             |
+| LOG_FORMAT                 | json                            | Log format (`.env.example` uses `pretty` locally)          |
+| HTTP_REQUEST_TIMEOUT_SECS  | 15                              | Handler response deadline                                  |
+| HTTP_SHUTDOWN_TIMEOUT_SECS | 20                              | HTTP shutdown drain deadline                               |
+| HTTP_MAX_BODY_BYTES        | 262144                          | Request body limit                                         |
+| HTTP_DOCS_ENABLED          | true in development and testing | Swagger UI and OpenAPI, rejected in staging and production |
+| HTTP_CORS_ALLOWED_ORIGINS  | Empty                           | Comma-separated exact origins                              |
+| DATABASE_URL               | Required                        | PostgreSQL URL using the smartcard_api role                |
+| DB_MIN_CONNECTIONS         | 1                               | Minimum pool size                                          |
+| DB_MAX_CONNECTIONS         | 10                              | Maximum pool size                                          |
+| DB_ACQUIRE_TIMEOUT_SECS    | 3                               | Pool acquisition deadline                                  |
+| DB_STARTUP_TIMEOUT_SECS    | 10                              | Startup connection deadline                                |
+| DB_READINESS_TIMEOUT_MS    | 2000                            | Readiness query deadline                                   |
+| DB_IDLE_TIMEOUT_SECS       | 300                             | Idle connection lifetime                                   |
+| DB_MAX_LIFETIME_SECS       | 1800                            | Maximum connection lifetime                                |
 
 The application validates its configuration before startup.
 
@@ -74,7 +84,7 @@ Example:
 
 ```json
 {
-  "type": about:blank,
+  "type": "about:blank",
   "title": "Not Found",
   "status": 404,
   "detail": "The requested resource was not found",
@@ -130,7 +140,9 @@ Readiness is disabled during startup and shutdown.
 
 Observability backend availability is not required for readiness.
 
-Database readiness checks will be introduced with PostgreSQL.
+Readiness also requires a reachable PostgreSQL database with the
+required schema and privileges. Liveness does not depend on
+PostgreSQL.
 
 ## Graceful shutdown
 
@@ -151,6 +163,7 @@ HTTP deadlines do not bound every streaming or blocking operation.
 
 ## Development with automatic restart
 
+
 Install watchexec once:
 
 ```bash
@@ -160,29 +173,27 @@ cargo install watchexec-cli --locked
 Then run:
 
 ```bash
-cargo dev
+watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 ```
-
-When a Rust source file or `Cargo.toml` changes, the application is rebuilt
-and restarted automatically.
 
 This is an automatic restart, not state-preserving hot reload.
 
 ## Tests and checks
 
-Run all tests:
-
-```bash
-cargo test --workspace
-```
-
-Run the formatting, compilation, and Clippy checks:
-
 ```bash
 cargo fmt --all -- --check
-cargo check --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --workspace --all-targets --all-features --locked
+cargo test --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
+
+PostgreSQL integration tests run in a disposable container:
+
+```bash
+./scripts/test-database.sh
+```
+
+See `docs/commands.md` for the complete command reference.
 
 ## Observability
 
@@ -214,15 +225,15 @@ Enable the required exporters in the local `.env` file.
 
 ### Local endpoints
 
-| Service | URL |
-|---|---|
-| Application | http://127.0.0.1:8000 |
-| Swagger UI | http://127.0.0.1:8000/swagger-ui/ |
-| Application metrics | http://127.0.0.1:9091/metrics |
-| Prometheus | http://127.0.0.1:9090 |
-| Grafana | http://127.0.0.1:3000 |
-| Loki | http://127.0.0.1:3100 |
-| Tempo | http://127.0.0.1:3200 |
+| Service             | URL                               |
+| ------------------- | --------------------------------- |
+| Application         | http://127.0.0.1:8000             |
+| Swagger UI | http://127.0.0.1:8000/docs/ |
+| Application metrics | http://127.0.0.1:9091/metrics     |
+| Prometheus          | http://127.0.0.1:9090             |
+| Grafana             | http://127.0.0.1:3000             |
+| Loki                | http://127.0.0.1:3100             |
+| Tempo               | http://127.0.0.1:3200             |
 
 The observability stack is intended for local Linux development.
 
@@ -236,29 +247,34 @@ private customer data in application logs or trace attributes.
 The API requires PostgreSQL and the database foundation migrations
 before startup.
 
+Generate local credentials once:
+
+```bash
+./scripts/init-postgres-env.sh
+```
+
 Start the local database:
 
-    docker compose --env-file .env.postgres \
-        -f infrastructure/postgres/compose.yml \
-        up -d --wait
+```bash
+docker compose --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    up -d --wait
+```
 
-Apply migrations using the dedicated migration role:
-
-    DATABASE_URL="$MIGRATION_DATABASE_URL" \
-        sqlx migrate run --source migrations
-
-Configure DATABASE_URL with the restricted smartcard_api role.
+Apply migrations using the dedicated migration role, then set
+`DATABASE_URL` in `.env` with the restricted `smartcard_api` role.
+See `docs/commands.md` for the exact commands.
 
 Run the API:
 
-    cargo run -p smartcard-backend
-
-Run isolated PostgreSQL integration tests:
-
-    ./scripts/test-database.sh
+```bash
+cargo run -p smartcard-backend
+```
 
 Database failures affect application readiness but do not
 directly affect process liveness.
 
 Never use the PostgreSQL administrator or migration role
 for normal API traffic.
+
+Never commit `.env` or `.env.postgres`.

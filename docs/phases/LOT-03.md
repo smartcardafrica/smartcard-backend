@@ -35,7 +35,7 @@ Run:
 
 ## Status
 
-Pending local and CI validation.
+Validated locally and in CI. Hardened by LOT-03.1.
 
 ## Next lot
 

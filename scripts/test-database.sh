@@ -17,7 +17,7 @@ PROJECT="smartcard-lot03-test-$(openssl rand -hex 4)"
 COMPOSE=(
     docker compose
     --project-name "$PROJECT"
-    --file crates/infrastructure/postgres/compose.yml
+    --file infrastructure/postgres/compose.yml
 )
 
 cleanup() {

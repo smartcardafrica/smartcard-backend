@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — pending implementation validation.
+Accepted.
 
 ## Context
 
@@ -53,3 +53,4 @@ No OLP wire format is introduced by this decision.
 - Idempotency retention jobs.
 - Production PostgreSQL TLS and secret provisioning.
 - SQLx compile-time query metadata.
+- Safe SQLSTATE classification in database error logs.
