@@ -6,127 +6,163 @@ An Axum application generated with
 ## Requirements
 
 - a stable Rust toolchain with Rust 2024 edition support;
-- [watchexec](https://github.com/watchexec/watchexec), only if you want to
-  use the optional `cargo dev` command.
-
-Axum Forge is not required to build, test, or run this application.
+- Docker with the Compose plugin, for PostgreSQL and observability;
+- [SQLx CLI](https://crates.io/crates/sqlx-cli) 0.8.6, to apply migrations;
+- [watchexec](https://github.com/watchexec/watchexec), only for optional
+  automatic restarts;
+- Axum Forge is not required to build, test, or run this application.
 
 ## Quick start
 
-Create a local configuration file:
+Create a local configuration file if it does not exist:
 
 ```bash
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
-Start the server:
+Start the application:
 
 ```bash
 cargo run
 ```
 
-Available endpoints:
+### HTTP endpoints
 
-| Endpoint | Description |
-|---|---|
-| `GET /hello` | Returns a greeting message |
-| `GET /health` | Returns the application health status |
-| `GET /swagger-ui/` | Opens Swagger UI |
-| `GET /api-docs/openapi.json` | Returns the OpenAPI document |
+| Endpoint                 | Description                                 |
+| ------------------------ | ------------------------------------------- |
+| GET /api/v1/hello        | Returns a greeting message                  |
+| GET /health/live         | Reports process liveness                    |
+| GET /health/ready        | Reports application readiness               |
+| GET /docs/               | Opens Swagger UI in development             |
+| GET /api/v1/openapi.json | Returns the OpenAPI document in development |
 
-With the default configuration, Swagger UI is available at:
+The default application address is:
 
-```text
-http://127.0.0.1:3030/swagger-ui/
-```
+http://127.0.0.1:8000
 
 ## Configuration
 
-| Variable | Default | Description |
-|---|---|---|
-| `HOST` | `0.0.0.0` | Address on which the server listens |
-| `PORT` | `3030` | TCP port used by the server |
-| `RUST_LOG` | `info` | Tracing filter, such as `info`, `debug`, or `trace` |
-| `LOG_FORMAT` | `json` | Log format: `json` or `pretty` |
+| Variable                   | Default                         | Description                                                |
+| -------------------------- | ------------------------------- | ---------------------------------------------------------- |
+| APP_NAME                   | smartcard-api                   | Application name                                           |
+| APP_ENV                    | development                     | Application environment                                    |
+| HOST                       | 127.0.0.1                       | HTTP listener address                                      |
+| PORT                       | 8000                            | HTTP listener port                                         |
+| RUST_LOG                   | info                            | Tracing filter                                             |
+| LOG_FORMAT                 | json                            | Log format (`.env.example` uses `pretty` locally)          |
+| HTTP_REQUEST_TIMEOUT_SECS  | 15                              | Handler response deadline                                  |
+| HTTP_SHUTDOWN_TIMEOUT_SECS | 20                              | HTTP shutdown drain deadline                               |
+| HTTP_MAX_BODY_BYTES        | 262144                          | Request body limit                                         |
+| HTTP_DOCS_ENABLED          | true in development and testing | Swagger UI and OpenAPI, rejected in staging and production |
+| HTTP_CORS_ALLOWED_ORIGINS  | Empty                           | Comma-separated exact origins                              |
+| DATABASE_URL               | Required                        | PostgreSQL URL using the smartcard_api role                |
+| DB_MIN_CONNECTIONS         | 1                               | Minimum pool size                                          |
+| DB_MAX_CONNECTIONS         | 10                              | Maximum pool size                                          |
+| DB_ACQUIRE_TIMEOUT_SECS    | 3                               | Pool acquisition deadline                                  |
+| DB_STARTUP_TIMEOUT_SECS    | 10                              | Startup connection deadline                                |
+| DB_READINESS_TIMEOUT_MS    | 2000                            | Readiness query deadline                                   |
+| DB_IDLE_TIMEOUT_SECS       | 300                             | Idle connection lifetime                                   |
+| DB_MAX_LIFETIME_SECS       | 1800                            | Maximum connection lifetime                                |
 
-The provided `.env.example` contains:
+The application validates its configuration before startup.
 
-```dotenv
-HOST=0.0.0.0
-PORT=3030
-RUST_LOG=info
-LOG_FORMAT=pretty
-```
+Supported environments are development, testing, staging and production.
 
-`HOST=0.0.0.0` is a listening address. For local browser access, use
-`127.0.0.1`.
+## API conventions
 
-## Logging
+Business endpoints use the `/api/v1` prefix.
 
-Use colored, human-readable logs during development:
+Operational health endpoints remain outside the versioned API.
 
-```bash
-LOG_FORMAT=pretty RUST_LOG=info cargo run
-```
+Successful JSON responses use `application/json`.
 
-Use structured JSON logs for production or log collectors:
-
-```bash
-LOG_FORMAT=json RUST_LOG=info cargo run
-```
-
-HTTP logs contain the request ID, method, matched route, direct peer IP,
-response status, and latency.
-
-The application does not log request bodies, cookies, authorization headers,
-or query strings. `X-Forwarded-For` is not trusted automatically.
-
-## Request IDs
-
-The server preserves an incoming `x-request-id` or generates one when it is
-missing:
-
-```bash
-curl -i \
-  -H 'x-request-id: demo-123' \
-  http://127.0.0.1:3030/hello
-```
-
-The same identifier is included in the response headers and HTTP logs.
+Error responses use `application/problem+json`, following RFC 9457.
 
 ## Error responses
 
-Errors are returned as JSON:
+Example:
 
 ```json
 {
-  "error": {
-    "code": "not_found",
-    "message": "The requested resource was not found",
-    "request_id": "demo-123"
-  }
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "The requested resource was not found",
+  "code": "NOT_FOUND",
+  "request_id": "demo-123"
 }
 ```
 
-For example:
+A valid OpenTelemetry trace ID is included when available.
 
-```bash
-curl -i \
-  -H 'x-request-id: demo-123' \
-  http://127.0.0.1:3030/unknown-route
-```
+Internal errors must never expose database errors, credentials,
+stack traces or infrastructure details.
 
-Standard error codes include:
+## Request correlation
 
-- `bad_request` for HTTP `400`;
-- `not_found` for HTTP `404`;
-- `method_not_allowed` for HTTP `405`;
-- `internal_server_error` for HTTP `500`.
+Every application response contains an `x-request-id` header.
 
-Internal errors always use a generic public message. Sensitive
-implementation details must not be returned to the client.
+Development and testing environments preserve valid incoming
+request IDs.
+
+Staging and production generate new request IDs at the public
+application boundary.
+
+Untrusted distributed tracing headers are removed in public
+environments.
+
+## HTTP security
+
+The application provides:
+
+- Exact-origin CORS configuration.
+- Request body size limits.
+- Handler response deadlines.
+- Standard security headers.
+- Non-cacheable application responses.
+- Typed request validation.
+- Standardized error responses.
+
+Swagger UI and the OpenAPI endpoint are disabled in staging
+and production.
+
+Cross-origin credentials are disabled. Authentication and CSRF
+protection are separate security concerns.
+
+## Health checks
+
+`GET /health/live` reports whether the HTTP process is responding.
+
+`GET /health/ready` reports whether the application is ready
+to receive traffic.
+
+Readiness is disabled during startup and shutdown.
+
+Observability backend availability is not required for readiness.
+
+Readiness also requires a reachable PostgreSQL database with the
+required schema and privileges. Liveness does not depend on
+PostgreSQL.
+
+## Graceful shutdown
+
+The application supports CTRL+C and SIGTERM.
+
+During shutdown, the application:
+
+1. Marks itself as not ready.
+2. Stops accepting new connections.
+3. Waits for active HTTP connections within the drain deadline.
+4. Shuts down observability exporters.
+5. Terminates the process.
+
+A request timeout does not guarantee that a business operation
+was rolled back.
+
+HTTP deadlines do not bound every streaming or blocking operation.
 
 ## Development with automatic restart
+
 
 Install watchexec once:
 
@@ -137,26 +173,108 @@ cargo install watchexec-cli --locked
 Then run:
 
 ```bash
-cargo dev
+watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 ```
-
-When a Rust source file or `Cargo.toml` changes, the application is rebuilt
-and restarted automatically.
 
 This is an automatic restart, not state-preserving hot reload.
 
 ## Tests and checks
 
-Run all tests:
-
-```bash
-cargo test --all-targets
-```
-
-Run the formatting, compilation, and Clippy checks:
-
 ```bash
 cargo fmt --all -- --check
-cargo check --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --workspace --all-targets --all-features --locked
+cargo test --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
+
+PostgreSQL integration tests run in a disposable container:
+
+```bash
+./scripts/test-database.sh
+```
+
+See `docs/commands.md` for the complete command reference.
+
+## Observability
+
+The application provides three observability signals:
+
+- HTTP and business logs through safe-http-telemetry and Grafana Loki.
+- Prometheus metrics through a dedicated private HTTP server.
+- Distributed traces through OpenTelemetry, OTLP and Grafana Tempo.
+
+### Local observability stack
+
+Set the Grafana administrator password before starting the stack:
+
+```bash
+read -rsp 'Grafana admin password: ' GRAFANA_ADMIN_PASSWORD
+echo
+export GRAFANA_ADMIN_PASSWORD
+```
+
+Start the services:
+
+```bash
+docker compose \
+    -f infrastructure/observability/compose.yml \
+    up -d
+```
+
+Enable the required exporters in the local `.env` file.
+
+### Local endpoints
+
+| Service             | URL                               |
+| ------------------- | --------------------------------- |
+| Application         | http://127.0.0.1:8000             |
+| Swagger UI | http://127.0.0.1:8000/docs/ |
+| Application metrics | http://127.0.0.1:9091/metrics     |
+| Prometheus          | http://127.0.0.1:9090             |
+| Grafana             | http://127.0.0.1:3000             |
+| Loki                | http://127.0.0.1:3100             |
+| Tempo               | http://127.0.0.1:3200             |
+
+The observability stack is intended for local Linux development.
+
+Do not expose unauthenticated observability endpoints publicly.
+
+Never include credentials, session tokens, activation codes or
+private customer data in application logs or trace attributes.
+
+## PostgreSQL
+
+The API requires PostgreSQL and the database foundation migrations
+before startup.
+
+Generate local credentials once:
+
+```bash
+./scripts/init-postgres-env.sh
+```
+
+Start the local database:
+
+```bash
+docker compose --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    up -d --wait
+```
+
+Apply migrations using the dedicated migration role, then set
+`DATABASE_URL` in `.env` with the restricted `smartcard_api` role.
+See `docs/commands.md` for the exact commands.
+
+Run the API:
+
+```bash
+cargo run -p smartcard-backend
+```
+
+Database failures affect application readiness but do not
+directly affect process liveness.
+
+Never use the PostgreSQL administrator or migration role
+for normal API traffic.
+
+Never commit `.env` or `.env.postgres`.

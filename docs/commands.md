@@ -1,5 +1,171 @@
-cargo fmt --all &&
-cargo fmt --all -- --check &&
-cargo check --all-targets --all-features &&
-cargo test --all-targets &&
-cargo clippy --all-targets --all-features -- -D warnings
+# Development commands
+
+All commands run from the repository root.
+
+## 1. Rust validation
+
+```bash
+cargo fmt --all
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --all-features --locked
+cargo test --workspace --all-targets --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+```
+
+Equivalent Cargo aliases are defined in `.cargo/config.toml`:
+
+```bash
+cargo fmt-check
+cargo check-all
+cargo test-all
+cargo lint
+```
+
+## 2. Local PostgreSQL secrets
+
+Generate a Git-ignored `.env.postgres` file with unique passwords:
+
+```bash
+./scripts/init-postgres-env.sh
+```
+
+The script refuses to overwrite an existing file.
+
+Load the values into the current shell when needed:
+
+```bash
+set -a
+source .env.postgres
+set +a
+```
+
+## 3. Start PostgreSQL
+
+PostgreSQL only:
+
+```bash
+docker compose \
+    --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    up -d --wait
+```
+
+PostgreSQL with pgAdmin:
+
+```bash
+docker compose \
+    --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    --profile tools \
+    up -d --wait
+```
+
+Check container status:
+
+```bash
+docker compose \
+    --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    ps
+```
+
+Role passwords are applied only when the data volume is created.
+Changing `.env.postgres` later does not change existing role passwords.
+
+## 4. Rotate local PostgreSQL credentials
+
+Option A — recreate the local database (destroys local data):
+
+```bash
+docker compose \
+    --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    --profile tools \
+    down --volumes
+
+rm .env.postgres
+./scripts/init-postgres-env.sh
+```
+
+Then start PostgreSQL and apply migrations again.
+
+Option B — keep local data and change passwords in place:
+
+```bash
+docker compose \
+    --env-file .env.postgres \
+    -f infrastructure/postgres/compose.yml \
+    exec postgres \
+    psql -U smartcard_admin -d smartcard
+```
+
+```sql
+\password smartcard_admin
+\password smartcard_migrator
+\password smartcard_api
+\password smartcard_worker
+```
+
+Update `.env.postgres` and `DATABASE_URL` in `.env` afterwards.
+
+## 5. Migrations
+
+Install SQLx CLI once:
+
+```bash
+cargo install sqlx-cli \
+    --version 0.8.6 \
+    --no-default-features \
+    --features rustls,postgres \
+    --locked
+
+sqlx --version
+```
+
+Apply migrations with the dedicated migration role:
+
+```bash
+export MIGRATION_DATABASE_URL="postgresql://smartcard_migrator:${SMARTCARD_MIGRATOR_PASSWORD}@127.0.0.1:5432/smartcard?sslmode=disable"
+
+DATABASE_URL="$MIGRATION_DATABASE_URL" \
+    sqlx migrate run --source migrations
+
+DATABASE_URL="$MIGRATION_DATABASE_URL" \
+    sqlx migrate info --source migrations
+```
+
+Never run migrations with the `smartcard_api` or `smartcard_worker` roles.
+
+## 6. Run the API
+
+Set `DATABASE_URL` in `.env` with the `smartcard_api` role, then:
+
+```bash
+cargo run -p smartcard-backend
+```
+
+## 7. PostgreSQL integration tests
+
+```bash
+./scripts/test-database.sh
+```
+
+The script starts a disposable PostgreSQL instance on port 55432
+with random credentials, applies migrations twice, runs the
+ignored database tests, then removes the containers and volumes.
+
+## 8. Observability stack
+
+```bash
+docker compose \
+    -f infrastructure/observability/compose.yml \
+    up -d
+```
+
+## 9. Automatic restart during development
+
+```bash
+cargo install watchexec-cli --locked
+
+watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
+```

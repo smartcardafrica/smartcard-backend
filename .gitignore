@@ -1,2 +1,9 @@
 /target
+
 .env
+.env.*
+!.env.example
+!.env.postgres.example
+
+*.pem
+*.key
