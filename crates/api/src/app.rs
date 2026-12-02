@@ -41,7 +41,7 @@ impl App {
         let pool = database::connect(&config.database).await?;
 
         // Create application state with the validated database pool.
-        let context = AppContext::with_database(config.clone(), pool.clone());
+        let context = AppContext::with_database(config.clone(), pool.clone())?;
 
         let address = config.server.address();
 

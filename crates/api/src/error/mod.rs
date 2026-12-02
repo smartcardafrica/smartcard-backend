@@ -86,6 +86,26 @@ impl AppError {
         )
     }
 
+    /// One-time token that is unknown, expired, revoked or already used.
+    ///
+    /// The cases are deliberately indistinguishable.
+    pub fn invalid_challenge() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CHALLENGE",
+            "The link is invalid or has expired",
+        )
+    }
+
+    /// Anti-abuse limit reached. Callers add a `Retry-After` header.
+    pub fn rate_limited() -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Too many requests",
+        )
+    }
+
     pub fn timeout() -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -355,5 +375,22 @@ mod tests {
 
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.code, "INTERNAL_ERROR");
+    }
+
+    #[test]
+    fn invalid_challenge_uses_a_dedicated_code() {
+        let error = AppError::invalid_challenge();
+
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.code, "INVALID_CHALLENGE");
+    }
+
+    #[test]
+    fn rate_limited_matches_framework_mapping() {
+        let error = AppError::rate_limited();
+        let framework = AppError::from_status(StatusCode::TOO_MANY_REQUESTS);
+
+        assert_eq!(error.status, framework.status);
+        assert_eq!(error.code, framework.code);
     }
 }

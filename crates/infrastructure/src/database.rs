@@ -9,6 +9,12 @@ use sqlx::{
 
 use tokio::time::timeout;
 
+/// PostgreSQL role used by the HTTP API.
+pub const API_ROLE: &str = "smartcard_api";
+
+/// PostgreSQL role used by the outbox worker.
+pub const WORKER_ROLE: &str = "smartcard_worker";
+
 /// Validated PostgreSQL configuration for the API process.
 #[derive(Clone)]
 pub struct DatabaseConfig {
@@ -58,10 +64,16 @@ impl DatabaseConfig {
         .expect("Static testing database configuration must be valid")
     }
 
+    /// Validates the configuration of the API process.
     pub fn validate(&self, require_tls: bool) -> Result<()> {
+        self.validate_for_role(API_ROLE, require_tls)
+    }
+
+    /// Validates the configuration for a dedicated runtime role.
+    pub fn validate_for_role(&self, role: &str, require_tls: bool) -> Result<()> {
         ensure!(
-            self.options.get_username() == "smartcard_api",
-            "The API must use the smartcard_api database role"
+            self.options.get_username() == role,
+            "The process must use the {role} database role"
         );
 
         ensure!(
@@ -116,44 +128,70 @@ impl DatabaseConfig {
     }
 }
 
+/// Opens a pool and verifies that it runs with an unprivileged role.
+async fn open_pool(config: &DatabaseConfig, role: &str) -> Result<PgPool> {
+    let pool = PgPoolOptions::new()
+        .min_connections(config.min_connections)
+        .max_connections(config.max_connections)
+        .acquire_timeout(config.acquire_timeout)
+        .idle_timeout(config.idle_timeout)
+        .max_lifetime(config.max_lifetime)
+        .connect_with(config.options.clone())
+        .await
+        .map_err(|_| anyhow!("Failed to initialize PostgreSQL pool"))?;
+
+    let role_allowed = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT
+            current_user = $1
+            AND NOT rolsuper
+            AND NOT rolcreatedb
+            AND NOT rolcreaterole
+            AND NOT rolreplication
+            AND NOT rolbypassrls
+        FROM pg_roles
+        WHERE rolname = current_user
+        "#,
+    )
+    .bind(role)
+    .fetch_one(&pool)
+    .await
+    .map_err(|_| anyhow!("Failed to verify PostgreSQL role"))?;
+
+    ensure!(
+        role_allowed,
+        "PostgreSQL runtime role has invalid privileges"
+    );
+
+    Ok(pool)
+}
+
 /// Creates the API pool and verifies the required database foundation.
 pub async fn connect(config: &DatabaseConfig) -> Result<PgPool> {
     let startup = async {
-        let pool = PgPoolOptions::new()
-            .min_connections(config.min_connections)
-            .max_connections(config.max_connections)
-            .acquire_timeout(config.acquire_timeout)
-            .idle_timeout(config.idle_timeout)
-            .max_lifetime(config.max_lifetime)
-            .connect_with(config.options.clone())
-            .await
-            .map_err(|_| anyhow!("Failed to initialize PostgreSQL pool"))?;
-
-        let role_allowed = sqlx::query_scalar::<_, bool>(
-            r#"
-            SELECT
-                current_user = 'smartcard_api'
-                AND NOT rolsuper
-                AND NOT rolcreatedb
-                AND NOT rolcreaterole
-                AND NOT rolreplication
-                AND NOT rolbypassrls
-            FROM pg_roles
-            WHERE rolname = current_user
-            "#,
-        )
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| anyhow!("Failed to verify PostgreSQL role"))?;
-
-        ensure!(
-            role_allowed,
-            "PostgreSQL runtime role has invalid privileges"
-        );
+        let pool = open_pool(config, API_ROLE).await?;
 
         ensure!(
             is_ready(&pool, config.readiness_timeout).await,
             "Required database foundation is unavailable"
+        );
+
+        Ok(pool)
+    };
+
+    timeout(config.startup_timeout, startup)
+        .await
+        .map_err(|_| anyhow!("PostgreSQL startup deadline exceeded"))?
+}
+
+/// Creates the worker pool and verifies the worker privileges.
+pub async fn connect_worker(config: &DatabaseConfig) -> Result<PgPool> {
+    let startup = async {
+        let pool = open_pool(config, WORKER_ROLE).await?;
+
+        ensure!(
+            is_worker_ready(&pool, config.readiness_timeout).await,
+            "Required worker database foundation is unavailable"
         );
 
         Ok(pool)
@@ -187,6 +225,26 @@ pub async fn is_ready(pool: &PgPool, deadline: Duration) -> bool {
                 'operations.idempotency_records',
                 'SELECT'
             )
+            AND to_regclass('iam.users') IS NOT NULL
+            AND to_regclass('iam.email_envelopes') IS NOT NULL
+            AND has_table_privilege(current_user, 'iam.users', 'INSERT')
+            AND has_table_privilege(current_user, 'iam.email_envelopes', 'INSERT')
+        "#,
+    )
+    .fetch_one(pool);
+
+    matches!(timeout(deadline, check).await, Ok(Ok(true)))
+}
+
+/// Checks the tables and privileges required by the worker.
+pub async fn is_worker_ready(pool: &PgPool, deadline: Duration) -> bool {
+    let check = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT
+            to_regclass('operations.outbox') IS NOT NULL
+            AND to_regclass('iam.email_envelopes') IS NOT NULL
+            AND has_table_privilege(current_user, 'operations.outbox', 'SELECT')
+            AND has_table_privilege(current_user, 'iam.email_envelopes', 'DELETE')
         "#,
     )
     .fetch_one(pool);
@@ -257,6 +315,18 @@ mod tests {
         config.acquire_timeout = Duration::from_secs(20);
         config.startup_timeout = Duration::from_secs(10);
 
+        assert!(config.validate(false).is_err());
+    }
+
+    #[test]
+    fn validates_dedicated_worker_role() {
+        let config = DatabaseConfig::from_url(
+            "postgresql://smartcard_worker:test-only\
+             @localhost/smartcard",
+        )
+        .unwrap();
+
+        assert!(config.validate_for_role(WORKER_ROLE, false).is_ok());
         assert!(config.validate(false).is_err());
     }
 }

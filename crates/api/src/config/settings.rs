@@ -8,7 +8,9 @@ use std::{
 };
 use tracing_subscriber::EnvFilter;
 
+use super::crypto::CryptoConfig;
 use super::database::{self, DatabaseConfig};
+use super::iam::IamConfig;
 use super::telemetry::settings::TelemetryConfig;
 use super::{environment::Environment, log::LogFormat};
 
@@ -20,6 +22,8 @@ pub struct Config {
     pub log: LogConfig,
     pub telemetry: TelemetryConfig,
     pub database: DatabaseConfig,
+    pub iam: IamConfig,
+    pub crypto: CryptoConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +55,8 @@ impl Config {
 
         let http = HttpConfig::from_env(environment)?;
         let database = database::from_env()?;
+        let iam = IamConfig::from_env()?;
+        let crypto = CryptoConfig::from_env()?;
 
         let config = Self {
             app: ApplicationConfig {
@@ -73,6 +79,8 @@ impl Config {
 
             telemetry,
             database,
+            iam,
+            crypto,
         };
 
         config.validate()?;
@@ -112,6 +120,15 @@ impl Config {
             self.database.readiness_timeout < self.http.request_timeout,
             "Database readiness timeout must be shorter than HTTP request timeout"
         );
+
+        self.iam.validate(self.app.environment)?;
+        self.crypto.validate()?;
+
+        anyhow::ensure!(
+            self.iam.password_hashing.timeout < self.http.request_timeout,
+            "ARGON2_TIMEOUT_SECS must be shorter than HTTP_REQUEST_TIMEOUT_SECS"
+        );
+
         Ok(())
     }
 
@@ -142,6 +159,8 @@ impl Config {
             },
 
             database: DatabaseConfig::for_testing(),
+            iam: IamConfig::for_testing(),
+            crypto: CryptoConfig::for_testing(),
         }
     }
 }
@@ -287,6 +306,15 @@ mod tests {
         config.telemetry.enabled = true;
         config.telemetry.metrics.enabled = true;
         config.telemetry.metrics.port = config.server.port;
+
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_password_hashing_slower_than_requests() {
+        let mut config = valid_config();
+
+        config.iam.password_hashing.timeout = config.http.request_timeout;
 
         assert!(config.validate().is_err());
     }

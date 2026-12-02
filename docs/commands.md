@@ -169,3 +169,57 @@ cargo install watchexec-cli --locked
 
 watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 ```
+
+## 10. Application keys
+
+The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
+`CRYPTO_ENVELOPE_ACTIVE_KEY_ID` and `CRYPTO_LOOKUP_KEY`.
+
+    ./scripts/generate-key.sh   # envelope key
+    ./scripts/generate-key.sh   # lookup key (must differ)
+
+Copy the envelope keyring to both `.env` and `.env.worker`.
+The lookup key belongs to the API only.
+
+Key rotation: add the new key first, make it active, keep the old
+entry until `IAM_EMAIL_ENVELOPE_TTL_MINUTES` has elapsed, then remove it.
+
+    CRYPTO_ENVELOPE_KEYS=dev-2:<new key>,dev-1:<old key>
+    CRYPTO_ENVELOPE_ACTIVE_KEY_ID=dev-2
+
+## 11. Local email (Mailpit) and worker
+
+    docker compose -f infrastructure/mail/compose.yml up -d --wait
+
+Captured emails: http://127.0.0.1:8025
+
+    test -f .env.worker || cp .env.worker.example .env.worker
+    cargo run -p smartcard-worker
+
+The worker processes the transactional outbox, decrypts email
+envelopes and sends them through SMTP. It stops gracefully on
+CTRL+C or SIGTERM after finishing the current event.
+
+Real delivery tests (Gmail application password, Brevo) only change
+the `SMTP_*` variables of `.env.worker`.
+
+## 12. Manual account flow
+
+    curl -i -X POST http://127.0.0.1:8000/api/v1/auth/register \
+        -H 'Content-Type: application/json' \
+        -d '{"email":"afi@example.test","password":"correct horse battery staple","display_name":"Afi"}'
+
+Open the email in Mailpit, copy the value after `#token=`, then:
+
+    curl -i -X POST http://127.0.0.1:8000/api/v1/auth/email/verify \
+        -H 'Content-Type: application/json' \
+        -d '{"token":"<token>"}'
+
+## 13. Common password list
+
+`crates/domain/data/common-passwords.txt` is generated, never edited:
+
+    ./scripts/update-common-passwords.sh
+
+The script downloads a pinned SecLists file (MIT), verifies its
+checksum and keeps entries of 15 to 128 characters.

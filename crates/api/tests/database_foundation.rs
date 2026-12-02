@@ -431,7 +431,7 @@ async fn health_status(context: &AppContext, path: &str) -> StatusCode {
 }
 
 async fn assert_database_readiness(api: &PgPool) {
-    let context = AppContext::with_database(Config::for_testing(), api.clone());
+    let context = AppContext::with_database(Config::for_testing(), api.clone()).unwrap();
 
     assert_eq!(
         health_status(&context, "/health/ready").await,

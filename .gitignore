@@ -4,6 +4,7 @@
 .env.*
 !.env.example
 !.env.postgres.example
+!.env.worker.example
 
 *.pem
 *.key

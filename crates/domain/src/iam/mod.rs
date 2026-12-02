@@ -1,0 +1,15 @@
+//! Identity and access management domain rules.
+//!
+//! This module is free of I/O: it only validates and normalizes values.
+
+pub mod challenge;
+pub mod display_name;
+pub mod email;
+pub mod password;
+pub mod user;
+
+pub use challenge::ChallengePurpose;
+pub use display_name::{DisplayName, DisplayNameError};
+pub use email::{EmailAddress, EmailAddressError};
+pub use password::{Password, PasswordPolicyError};
+pub use user::UserStatus;

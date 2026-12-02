@@ -1,18 +1,36 @@
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 
 use utoipa::OpenApi;
 use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     context::AppContext,
-    controllers::{health, hello},
+    controllers::{auth, health, hello},
     middlewares::{request_id::with_request_ids, with_http_middleware},
     openapi::ApiDoc,
 };
 
 /// Builds version-one application endpoints.
 fn api_v1_router() -> Router<AppContext> {
-    Router::new().route("/hello", get(hello::hello_handler))
+    Router::new()
+        .route("/hello", get(hello::hello_handler))
+        .merge(auth_router())
+}
+
+/// Builds public account endpoints (LOT-04.1).
+///
+/// CSRF and Origin checks are added with sessions in LOT-04.2.
+fn auth_router() -> Router<AppContext> {
+    Router::new()
+        .route("/auth/register", post(auth::register_handler))
+        .route("/auth/email/verify", post(auth::verify_email_handler))
+        .route(
+            "/auth/email/resend",
+            post(auth::resend_verification_handler),
+        )
 }
 
 /// Builds operational health endpoints.

@@ -1,0 +1,27 @@
+# Local SMTP capture for development and manual tests.
+#
+# SMTP:   127.0.0.1:1025 (no TLS, no authentication)
+# Web UI: http://127.0.0.1:8025
+#
+# Never use this service in staging or production.
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+
+    restart: unless-stopped
+
+    environment:
+      MP_MAX_MESSAGES: 500
+      TZ: UTC
+
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s

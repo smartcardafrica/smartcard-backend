@@ -3,10 +3,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use smartcard_infrastructure::database;
 use sqlx::PgPool;
 
 use crate::config::settings::Config;
+use anyhow::Result;
+use smartcard_infrastructure::{database, iam::IamAccounts, password::Argon2idHasher};
 
 /// Shared application state available to HTTP handlers.
 #[derive(Clone)]
@@ -18,6 +19,7 @@ struct AppContextInner {
     config: Config,
     ready: AtomicBool,
     database: Option<PgPool>,
+    iam: Option<IamAccounts>,
 }
 
 impl AppContext {
@@ -30,19 +32,38 @@ impl AppContext {
                 config,
                 ready: AtomicBool::new(false),
                 database: None,
+                iam: None,
             }),
         }
     }
 
     /// Creates the runtime context with initialized PostgreSQL access.
-    pub fn with_database(config: Config, pool: PgPool) -> Self {
-        Self {
+    ///
+    /// Builds the IAM account service from the validated configuration.
+    pub fn with_database(config: Config, pool: PgPool) -> Result<Self> {
+        let hasher = Argon2idHasher::new(&config.iam.password_hashing)?;
+
+        let iam = IamAccounts::new(
+            pool.clone(),
+            hasher,
+            config.crypto.envelope_keyring.clone(),
+            config.crypto.lookup_key.clone(),
+            config.iam.account_settings(),
+        );
+
+        Ok(Self {
             inner: Arc::new(AppContextInner {
                 config,
                 ready: AtomicBool::new(false),
                 database: Some(pool),
+                iam: Some(iam),
             }),
-        }
+        })
+    }
+
+    /// Returns the account service when PostgreSQL is available.
+    pub fn iam(&self) -> Option<&IamAccounts> {
+        self.inner.iam.as_ref()
     }
 
     /// Returns immutable application configuration.
@@ -133,5 +154,12 @@ mod tests {
         context.set_ready(true);
 
         assert!(!context.check_readiness().await);
+    }
+
+    #[test]
+    fn isolated_context_has_no_iam_service() {
+        let context = AppContext::new(Config::for_testing());
+
+        assert!(context.iam().is_none());
     }
 }

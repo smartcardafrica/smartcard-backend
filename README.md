@@ -20,21 +20,32 @@ Create a local configuration file if it does not exist:
 test -f .env || cp .env.example .env
 ```
 
+```bash
+./scripts/generate-key.sh
+```
+
 Start the application:
 
 ```bash
 cargo run
 ```
 
+```bash
+cargo run -p smartcard-worker
+```
+
 ### HTTP endpoints
 
-| Endpoint                 | Description                                 |
-| ------------------------ | ------------------------------------------- |
-| GET /api/v1/hello        | Returns a greeting message                  |
-| GET /health/live         | Reports process liveness                    |
-| GET /health/ready        | Reports application readiness               |
-| GET /docs/               | Opens Swagger UI in development             |
-| GET /api/v1/openapi.json | Returns the OpenAPI document in development |
+| Endpoint                       | Description                                 |
+| ------------------------------ | ------------------------------------------- |
+| GET /api/v1/hello              | Returns a greeting message                  |
+| GET /health/live               | Reports process liveness                    |
+| GET /health/ready              | Reports application readiness               |
+| GET /docs/                     | Opens Swagger UI in development             |
+| GET /api/v1/openapi.json       | Returns the OpenAPI document in development |
+| POST /api/v1/auth/register     | Registers a new account                     |
+| POST /api/v1/auth/email/verify | Verifies an email address                   |
+| POST /api/v1/auth/email/resend | Resends the email verification link         |
 
 The default application address is:
 
@@ -163,7 +174,6 @@ HTTP deadlines do not bound every streaming or blocking operation.
 
 ## Development with automatic restart
 
-
 Install watchexec once:
 
 ```bash
@@ -225,15 +235,15 @@ Enable the required exporters in the local `.env` file.
 
 ### Local endpoints
 
-| Service             | URL                               |
-| ------------------- | --------------------------------- |
-| Application         | http://127.0.0.1:8000             |
-| Swagger UI | http://127.0.0.1:8000/docs/ |
-| Application metrics | http://127.0.0.1:9091/metrics     |
-| Prometheus          | http://127.0.0.1:9090             |
-| Grafana             | http://127.0.0.1:3000             |
-| Loki                | http://127.0.0.1:3100             |
-| Tempo               | http://127.0.0.1:3200             |
+| Service             | URL                           |
+| ------------------- | ----------------------------- |
+| Application         | http://127.0.0.1:8000         |
+| Swagger UI          | http://127.0.0.1:8000/docs/   |
+| Application metrics | http://127.0.0.1:9091/metrics |
+| Prometheus          | http://127.0.0.1:9090         |
+| Grafana             | http://127.0.0.1:3000         |
+| Loki                | http://127.0.0.1:3100         |
+| Tempo               | http://127.0.0.1:3200         |
 
 The observability stack is intended for local Linux development.
 
