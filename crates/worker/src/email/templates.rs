@@ -70,6 +70,53 @@ pub fn render(content: &EmailEnvelopeContent) -> Result<RenderedEmail, TemplateE
                  L'équipe SmartCard\n"
             ),
         }),
+
+        EmailTemplate::PasswordReset => {
+            let action_url = content
+                .action_url
+                .as_deref()
+                .ok_or(TemplateError::MissingActionUrl)?;
+
+            let minutes = content.expires_in_minutes.unwrap_or(30);
+
+            Ok(RenderedEmail {
+                subject: "Réinitialisation de votre mot de passe SmartCard".to_owned(),
+                text_body: format!(
+                    "{greeting}\n\
+                     \n\
+                     Une réinitialisation du mot de passe de votre compte SmartCard \
+                     a été demandée.\n\
+                     \n\
+                     Pour choisir un nouveau mot de passe, ouvrez le lien suivant :\n\
+                     {action_url}\n\
+                     \n\
+                     Ce lien expire dans {minutes} minutes et ne peut être utilisé \
+                     qu'une seule fois. Après la réinitialisation, toutes vos \
+                     sessions seront fermées.\n\
+                     \n\
+                     Si vous n'êtes pas à l'origine de cette demande, ignorez ce \
+                     message : votre mot de passe actuel reste valable.\n\
+                     \n\
+                     L'équipe SmartCard\n"
+                ),
+            })
+        }
+
+        EmailTemplate::PasswordChanged => Ok(RenderedEmail {
+            subject: "Votre mot de passe SmartCard a été modifié".to_owned(),
+            text_body: format!(
+                "{greeting}\n\
+                 \n\
+                 Le mot de passe de votre compte SmartCard vient d'être modifié. \
+                 Les autres sessions ouvertes ont été fermées.\n\
+                 \n\
+                 Si vous n'êtes pas à l'origine de ce changement, réinitialisez \
+                 immédiatement votre mot de passe et contactez le support \
+                 SmartCard.\n\
+                 \n\
+                 L'équipe SmartCard\n"
+            ),
+        }),
     }
 }
 
@@ -84,6 +131,7 @@ mod tests {
             display_name: Some("Afi".to_owned()),
             action_url: Some("http://localhost:3000/verify-email#token=abc".to_owned()),
             expires_in_hours: Some(24),
+            expires_in_minutes: None,
         }
     }
 
@@ -133,5 +181,28 @@ mod tests {
                 .text_body
                 .starts_with("Bonjour,\n")
         );
+    }
+
+    #[test]
+    fn renders_password_reset_email() {
+        let mut content = content(EmailTemplate::PasswordReset);
+
+        content.action_url = Some("http://localhost:3000/reset-password#token=abc".to_owned());
+        content.expires_in_hours = None;
+        content.expires_in_minutes = Some(30);
+
+        let email = render(&content).unwrap();
+
+        assert!(email.text_body.contains("/reset-password#token=abc"));
+        assert!(email.text_body.contains("expire dans 30 minutes"));
+    }
+
+    #[test]
+    fn password_change_notice_contains_no_link() {
+        let mut content = content(EmailTemplate::PasswordChanged);
+
+        content.action_url = None;
+
+        assert!(!render(&content).unwrap().text_body.contains("http"));
     }
 }

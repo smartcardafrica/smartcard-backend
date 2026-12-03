@@ -1,0 +1,184 @@
+//! HTTP mapping of IAM use case failures.
+
+use axum::{
+    http::{
+        HeaderValue,
+        header::{RETRY_AFTER, SET_COOKIE},
+    },
+    response::{IntoResponse, Response},
+};
+
+use smartcard_domain::iam::PasswordPolicyError;
+use smartcard_infrastructure::{iam::AccountError, password::PasswordHashingError};
+
+use super::AppError;
+use crate::cookies::{self, SESSION_COOKIE};
+
+/// Failure of an IAM endpoint.
+///
+/// Wraps `AppError` and adds the protocol headers IAM needs:
+/// `Retry-After` for rate limits and a cookie deletion when the
+/// presented session is no longer valid.
+#[derive(Debug)]
+pub struct IamFailure {
+    error: AppError,
+    retry_after_secs: Option<u64>,
+    clear_session: bool,
+}
+
+impl IamFailure {
+    pub fn rate_limited(retry_after_secs: u64) -> Self {
+        Self {
+            error: AppError::rate_limited(),
+            retry_after_secs: Some(retry_after_secs.max(1)),
+            clear_session: false,
+        }
+    }
+
+    /// A rejected session: the browser is told to drop its cookie.
+    pub fn session_rejected(error: AppError) -> Self {
+        Self {
+            error,
+            retry_after_secs: None,
+            clear_session: true,
+        }
+    }
+}
+
+impl From<AppError> for IamFailure {
+    fn from(error: AppError) -> Self {
+        Self {
+            error,
+            retry_after_secs: None,
+            clear_session: false,
+        }
+    }
+}
+
+impl From<AccountError> for IamFailure {
+    fn from(error: AccountError) -> Self {
+        account_error(error)
+    }
+}
+
+impl IntoResponse for IamFailure {
+    fn into_response(self) -> Response {
+        let mut response = self.error.into_response();
+        let headers = response.headers_mut();
+
+        if let Some(seconds) = self.retry_after_secs {
+            headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
+        }
+
+        if self.clear_session {
+            headers.append(SET_COOKIE, cookies::clear(SESSION_COOKIE));
+        }
+
+        response
+    }
+}
+
+/// Public detail for a password policy violation.
+pub fn password_error(error: PasswordPolicyError) -> AppError {
+    let detail = match error {
+        PasswordPolicyError::TooShort => "The password must contain at least 15 characters",
+        PasswordPolicyError::TooLong => "The password must not exceed 128 characters",
+        PasswordPolicyError::Common => "The password is too common",
+        PasswordPolicyError::ContainsAccountIdentifier => {
+            "The password must not contain the email address"
+        }
+        PasswordPolicyError::RepetitiveCharacters => {
+            "The password must not repeat a single character"
+        }
+    };
+
+    AppError::validation(detail)
+}
+
+/// Maps use case failures without exposing internal details.
+fn account_error(error: AccountError) -> IamFailure {
+    match error {
+        AccountError::InvalidChallenge => AppError::invalid_challenge().into(),
+
+        AccountError::InvalidCredentials => AppError::invalid_credentials().into(),
+
+        AccountError::EmailNotVerified => AppError::email_not_verified().into(),
+
+        AccountError::SessionInvalid => IamFailure::session_rejected(AppError::session_expired()),
+
+        AccountError::ReauthenticationFailed => AppError::reauth_required().into(),
+
+        AccountError::NotFound => AppError::not_found().into(),
+
+        AccountError::WeakPassword(error) => password_error(error).into(),
+
+        AccountError::RateLimited { retry_after } => {
+            IamFailure::rate_limited(retry_after.as_secs())
+        }
+
+        AccountError::Database(error) => AppError::from_database(error).into(),
+
+        AccountError::PasswordHashing(PasswordHashingError::Timeout) => {
+            tracing::warn!(
+                operation = "iam.password.hash",
+                "Password hashing capacity exceeded"
+            );
+
+            AppError::unavailable().into()
+        }
+
+        AccountError::PasswordHashing(PasswordHashingError::Failed) => {
+            tracing::error!(operation = "iam.password.hash", "Password hashing failed");
+
+            AppError::internal().into()
+        }
+
+        AccountError::Crypto(_) | AccountError::Serialization => {
+            tracing::error!(
+                operation = "iam.crypto",
+                "IAM cryptographic operation failed"
+            );
+
+            AppError::internal().into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+
+    use super::*;
+
+    #[test]
+    fn rate_limits_carry_retry_after() {
+        let response = IamFailure::from(AccountError::RateLimited {
+            retry_after: Duration::from_secs(42),
+        })
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[RETRY_AFTER], "42");
+    }
+
+    #[test]
+    fn invalid_sessions_clear_the_cookie() {
+        let response = IamFailure::from(AccountError::SessionInvalid).into_response();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+
+        assert!(cookie.starts_with("__Host-sc_session=;"));
+        assert!(cookie.contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn other_resources_are_hidden_as_not_found() {
+        let response = IamFailure::from(AccountError::NotFound).into_response();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}

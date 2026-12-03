@@ -2,6 +2,7 @@ pub mod app;
 pub mod config;
 pub mod context;
 pub mod controllers;
+pub mod cookies;
 pub mod error;
 pub mod extractors;
 pub mod middlewares;

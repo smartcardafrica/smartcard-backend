@@ -46,6 +46,16 @@ cargo run -p smartcard-worker
 | POST /api/v1/auth/register     | Registers a new account                     |
 | POST /api/v1/auth/email/verify | Verifies an email address                   |
 | POST /api/v1/auth/email/resend | Resends the email verification link         |
+| GET /api/v1/auth/csrf          | Issues a CSRF token (and pre-session cookie) |
+| POST /api/v1/auth/login        | Opens a session (`__Host-sc_session` cookie) |
+| POST /api/v1/auth/logout       | Revokes the current session (204)     |
+| POST /api/v1/auth/password/reset/request | Sends a reset link (generic 202) |
+| POST /api/v1/auth/password/reset/confirm | Sets a new password, revokes sessions |
+| GET /api/v1/me                 | Returns the signed-in account         |
+| GET /api/v1/me/sessions        | Lists the account's active sessions   |
+| DELETE /api/v1/me/sessions/{id} | Revokes one session                  |
+| POST /api/v1/me/sessions/revoke-all | Revokes every session (password required) |
+| POST /api/v1/me/password/change | Changes the password (password required) |
 
 The default application address is:
 
@@ -82,6 +92,12 @@ Supported environments are development, testing, staging and production.
 ## API conventions
 
 Business endpoints use the `/api/v1` prefix.
+
+
+Every unsafe method (POST, PUT, PATCH, DELETE) under `/api/v1/auth` and
+`/api/v1/me` requires an `Origin` header equal to the origin of
+`WEB_PUBLIC_BASE_URL` and an `X-CSRF-Token` header obtained from
+`GET /api/v1/auth/csrf` or from the login response.
 
 Operational health endpoints remain outside the versioned API.
 

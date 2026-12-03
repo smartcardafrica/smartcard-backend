@@ -54,6 +54,11 @@ uuid_identifier!(
     EmailEnvelopeId
 );
 
+uuid_identifier!(
+    /// Public identifier of a web session (never its secret).
+    SessionId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +96,6 @@ mod tests {
         assert_eq!(UserId::generate().as_uuid().get_version_num(), 7);
         assert_eq!(AuthChallengeId::generate().as_uuid().get_version_num(), 7);
         assert_eq!(EmailEnvelopeId::generate().as_uuid().get_version_num(), 7);
+        assert_eq!(SessionId::generate().as_uuid().get_version_num(), 7);
     }
 }

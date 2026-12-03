@@ -13,7 +13,9 @@ use super::{
     settings::{parse_env, read_env},
 };
 
+const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Account and authentication settings of the API process.
 #[derive(Debug, Clone)]
@@ -26,6 +28,19 @@ pub struct IamConfig {
 
     pub registration_limit_per_hour: u32,
     pub resend_limit_per_hour: u32,
+
+    /// Customer session inactivity and absolute lifetimes.
+    pub session_idle_ttl: Duration,
+    pub session_absolute_ttl: Duration,
+
+    pub password_reset_ttl: Duration,
+
+    /// Window shared by sign-in, reset and reauthentication limits.
+    pub abuse_window: Duration,
+    pub login_failures_per_account_ip: u32,
+    pub login_failures_per_account: u32,
+    pub password_reset_requests: u32,
+    pub reauth_failures: u32,
 
     pub password_hashing: PasswordHashingConfig,
 }
@@ -48,6 +63,17 @@ impl IamConfig {
             registration_limit_per_hour: parse_env("IAM_REGISTER_LIMIT_PER_HOUR", "5")?,
             resend_limit_per_hour: parse_env("IAM_RESEND_LIMIT_PER_HOUR", "3")?,
 
+            session_idle_ttl: HOUR * parse_env::<u32>("IAM_SESSION_IDLE_TTL_HOURS", "24")?,
+            session_absolute_ttl: DAY * parse_env::<u32>("IAM_SESSION_ABSOLUTE_TTL_DAYS", "7")?,
+
+            password_reset_ttl: MINUTE * parse_env::<u32>("IAM_PASSWORD_RESET_TTL_MINUTES", "30")?,
+
+            abuse_window: MINUTE * parse_env::<u32>("IAM_ABUSE_WINDOW_MINUTES", "15")?,
+            login_failures_per_account_ip: parse_env("IAM_LOGIN_FAILURES_PER_ACCOUNT_IP", "5")?,
+            login_failures_per_account: parse_env("IAM_LOGIN_FAILURES_PER_ACCOUNT", "20")?,
+            password_reset_requests: parse_env("IAM_PASSWORD_RESET_REQUESTS", "3")?,
+            reauth_failures: parse_env("IAM_REAUTH_FAILURES", "5")?,
+
             password_hashing: PasswordHashingConfig {
                 memory_kib: parse_env("ARGON2_MEMORY_KIB", "19456")?,
                 iterations: parse_env("ARGON2_ITERATIONS", "2")?,
@@ -67,8 +93,21 @@ impl IamConfig {
             email_envelope_ttl: HOUR,
             registration_limit_per_hour: 5,
             resend_limit_per_hour: 3,
+            session_idle_ttl: 24 * HOUR,
+            session_absolute_ttl: 7 * DAY,
+            password_reset_ttl: 30 * MINUTE,
+            abuse_window: 15 * MINUTE,
+            login_failures_per_account_ip: 5,
+            login_failures_per_account: 20,
+            password_reset_requests: 3,
+            reauth_failures: 5,
             password_hashing: PasswordHashingConfig::owasp_minimum(),
         }
+    }
+
+    /// Exact origin of the web application, as sent in `Origin` headers.
+    pub fn web_origin(&self) -> String {
+        self.web_public_base_url.origin().ascii_serialization()
     }
 
     pub fn validate(&self, environment: Environment) -> Result<()> {
@@ -99,6 +138,54 @@ impl IamConfig {
             "IAM_RESEND_LIMIT_PER_HOUR must be between 1 and 100"
         );
 
+        ensure!(
+            (HOUR..=7 * DAY).contains(&self.session_idle_ttl),
+            "IAM_SESSION_IDLE_TTL_HOURS must be between 1 and 168"
+        );
+
+        ensure!(
+            (DAY..=30 * DAY).contains(&self.session_absolute_ttl),
+            "IAM_SESSION_ABSOLUTE_TTL_DAYS must be between 1 and 30"
+        );
+
+        ensure!(
+            self.session_idle_ttl <= self.session_absolute_ttl,
+            "Session inactivity timeout must not exceed the absolute lifetime"
+        );
+
+        ensure!(
+            (10 * MINUTE..=2 * HOUR).contains(&self.password_reset_ttl),
+            "IAM_PASSWORD_RESET_TTL_MINUTES must be between 10 and 120"
+        );
+
+        ensure!(
+            (MINUTE..=24 * HOUR).contains(&self.abuse_window),
+            "IAM_ABUSE_WINDOW_MINUTES must be between 1 and 1440"
+        );
+
+        for (value, name) in [
+            (
+                self.login_failures_per_account_ip,
+                "IAM_LOGIN_FAILURES_PER_ACCOUNT_IP",
+            ),
+            (
+                self.login_failures_per_account,
+                "IAM_LOGIN_FAILURES_PER_ACCOUNT",
+            ),
+            (self.password_reset_requests, "IAM_PASSWORD_RESET_REQUESTS"),
+            (self.reauth_failures, "IAM_REAUTH_FAILURES"),
+        ] {
+            ensure!(
+                (1..=1000).contains(&value),
+                "{name} must be between 1 and 1000"
+            );
+        }
+
+        ensure!(
+            self.login_failures_per_account_ip <= self.login_failures_per_account,
+            "IAM_LOGIN_FAILURES_PER_ACCOUNT must not be lower than the per-IP limit"
+        );
+
         self.password_hashing.validate()
     }
 
@@ -120,6 +207,20 @@ impl IamConfig {
                 max_hits: self.resend_limit_per_hour,
                 window: HOUR,
             },
+            session_idle_ttl: self.session_idle_ttl,
+            session_absolute_ttl: self.session_absolute_ttl,
+            password_reset_ttl: self.password_reset_ttl,
+            login_account_ip_limit: self.abuse_policy(self.login_failures_per_account_ip),
+            login_account_limit: self.abuse_policy(self.login_failures_per_account),
+            password_reset_limit: self.abuse_policy(self.password_reset_requests),
+            reauth_limit: self.abuse_policy(self.reauth_failures),
+        }
+    }
+
+    fn abuse_policy(&self, max_hits: u32) -> RateLimitPolicy {
+        RateLimitPolicy {
+            max_hits,
+            window: self.abuse_window,
         }
     }
 }
@@ -225,5 +326,26 @@ mod tests {
             config.account_settings().web_public_base_url,
             "https://smartcard.example/app"
         );
+    }
+
+    #[test]
+    fn rejects_idle_timeout_longer_than_session() {
+        let config = IamConfig {
+            session_idle_ttl: 7 * DAY,
+            session_absolute_ttl: DAY,
+            ..IamConfig::for_testing()
+        };
+
+        assert!(config.validate(Environment::Testing).is_err());
+    }
+
+    #[test]
+    fn web_origin_has_no_path() {
+        let config = IamConfig {
+            web_public_base_url: Url::parse("https://smartcard.example/app/").unwrap(),
+            ..IamConfig::for_testing()
+        };
+
+        assert_eq!(config.web_origin(), "https://smartcard.example");
     }
 }

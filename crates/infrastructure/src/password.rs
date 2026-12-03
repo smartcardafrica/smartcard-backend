@@ -11,10 +11,12 @@ use argon2::{
 };
 use smartcard_domain::iam::Password;
 use tokio::{
-    sync::Semaphore,
+    sync::{OnceCell, Semaphore},
     task,
     time::{Instant, timeout_at},
 };
+
+use crate::crypto::SecretToken;
 
 /// OWASP minimum memory cost for Argon2id: 19 MiB.
 pub const OWASP_MIN_MEMORY_KIB: u32 = 19 * 1024;
@@ -108,6 +110,13 @@ pub struct Argon2idHasher {
     params: Params,
     permits: Arc<Semaphore>,
     timeout: Duration,
+
+    /// PHC prefix of hashes created with the current parameters.
+    current_prefix: Arc<str>,
+
+    /// Hash of a random secret, verified when an account has no hash,
+    /// so unknown accounts cost the same time as known ones.
+    dummy_hash: Arc<OnceCell<String>>,
 }
 
 impl Argon2idHasher {
@@ -118,12 +127,65 @@ impl Argon2idHasher {
             params: config.params()?,
             permits: Arc::new(Semaphore::new(config.max_concurrency)),
             timeout: config.timeout,
+            current_prefix: format!(
+                "$argon2id$v=19$m={},t={},p={}$",
+                config.memory_kib, config.iterations, config.parallelism
+            )
+            .into(),
+            dummy_hash: Arc::new(OnceCell::new()),
         })
+    }
+
+    /// Reports whether a stored hash uses outdated parameters.
+    ///
+    /// Callers rehash opportunistically after a successful verification.
+    pub fn needs_rehash(&self, stored_hash: &str) -> bool {
+        !stored_hash.starts_with(&*self.current_prefix)
+    }
+
+    /// Verifies a password, or burns equivalent time when the account
+    /// has no usable hash. A missing hash always returns `false`.
+    pub async fn verify_or_dummy(
+        &self,
+        password: &str,
+        stored_hash: Option<&str>,
+    ) -> Result<bool, PasswordHashingError> {
+        match stored_hash {
+            Some(stored) => self.verify(password, stored).await,
+
+            None => {
+                let dummy = self.dummy_hash().await?;
+
+                self.verify(password, &dummy).await.map(|_| false)
+            }
+        }
+    }
+
+    async fn dummy_hash(&self) -> Result<String, PasswordHashingError> {
+        self.dummy_hash
+            .get_or_try_init(|| async {
+                let secret = SecretToken::generate().map_err(|_| PasswordHashingError::Failed)?;
+
+                self.hash_secret(secret.expose_secret().to_owned()).await
+            })
+            .await
+            .cloned()
     }
 
     /// Returns a PHC string such as `$argon2id$v=19$m=19456,t=2,p=1$...`.
     pub async fn hash(&self, password: &Password) -> Result<String, PasswordHashingError> {
-        let secret = password.expose_secret().to_owned();
+        self.hash_secret(password.expose_secret().to_owned()).await
+    }
+
+    /// Hashes a secret that is not checked against the password policy.
+    ///
+    /// Only for rehashing an existing password after a successful
+    /// verification: the policy applies when a password is chosen.
+    pub(crate) async fn hash_raw(&self, secret: &str) -> Result<String, PasswordHashingError> {
+        self.hash_secret(secret.to_owned()).await
+    }
+
+    async fn hash_secret(&self, secret: String) -> Result<String, PasswordHashingError> {
         let params = self.params.clone();
 
         self.run(move || {
@@ -267,6 +329,46 @@ mod tests {
         let second = hasher.hash(&value).await.unwrap();
 
         assert_ne!(first, second);
+    }
+
+    #[tokio::test]
+    async fn detects_outdated_parameters() {
+        let hasher = Argon2idHasher::new(&PasswordHashingConfig::owasp_minimum()).unwrap();
+
+        let hash = hasher
+            .hash(&password("correct horse battery staple"))
+            .await
+            .unwrap();
+
+        assert!(!hasher.needs_rehash(&hash));
+
+        let stronger = Argon2idHasher::new(&PasswordHashingConfig {
+            iterations: 3,
+            ..PasswordHashingConfig::owasp_minimum()
+        })
+        .unwrap();
+
+        assert!(stronger.needs_rehash(&hash));
+
+        // Older hashes stay verifiable with newer parameters.
+        assert!(
+            stronger
+                .verify("correct horse battery staple", &hash)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_hashes_never_verify() {
+        let hasher = Argon2idHasher::new(&PasswordHashingConfig::owasp_minimum()).unwrap();
+
+        assert!(
+            !hasher
+                .verify_or_dummy("correct horse battery staple", None)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

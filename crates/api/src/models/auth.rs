@@ -118,3 +118,111 @@ impl AcceptedResponse {
         }
     }
 }
+
+/// Anti-CSRF token to send in the `X-CSRF-Token` header.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CsrfTokenResponse {
+    pub csrf_token: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRequest {
+    #[schema(example = "client@example.invalid", max_length = 254)]
+    pub email: String,
+
+    #[schema(format = Password, max_length = 128)]
+    pub password: String,
+}
+
+impl fmt::Debug for LoginRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LoginRequest(<redacted>)")
+    }
+}
+
+impl Validate for LoginRequest {
+    fn validate(&self) -> Result<(), AppError> {
+        // Malformed input fails like wrong credentials: no hints.
+        if self.email.len() > MAX_EMAIL_INPUT_BYTES
+            || self.password.is_empty()
+            || self.password.len() > MAX_PASSWORD_BYTES
+        {
+            return Err(AppError::invalid_credentials());
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SessionUser {
+    pub id: uuid::Uuid,
+    pub display_name: Option<String>,
+}
+
+/// Successful sign-in. The session secret is only in `Set-Cookie`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct LoginResponse {
+    #[schema(example = "AUTHENTICATED")]
+    pub status: String,
+    pub user: SessionUser,
+
+    /// New CSRF token bound to the new session.
+    pub csrf_token: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordResetRequest {
+    #[schema(example = "client@example.invalid", max_length = 254)]
+    pub email: String,
+}
+
+impl fmt::Debug for PasswordResetRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PasswordResetRequest(<redacted>)")
+    }
+}
+
+impl Validate for PasswordResetRequest {
+    fn validate(&self) -> Result<(), AppError> {
+        if self.email.len() > MAX_EMAIL_INPUT_BYTES {
+            return Err(AppError::validation("The email address is invalid"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordResetConfirmRequest {
+    /// Token read by the web page from the `#token=` URL fragment.
+    pub token: String,
+
+    #[schema(format = Password, min_length = 15, max_length = 128)]
+    pub new_password: String,
+}
+
+impl fmt::Debug for PasswordResetConfirmRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PasswordResetConfirmRequest(<redacted>)")
+    }
+}
+
+impl Validate for PasswordResetConfirmRequest {
+    fn validate(&self) -> Result<(), AppError> {
+        if self.token.len() > MAX_TOKEN_INPUT_BYTES {
+            return Err(AppError::invalid_challenge());
+        }
+
+        if self.new_password.len() > MAX_PASSWORD_BYTES {
+            return Err(AppError::validation(
+                "The password must not exceed 128 characters",
+            ));
+        }
+
+        Ok(())
+    }
+}

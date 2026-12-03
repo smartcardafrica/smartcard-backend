@@ -87,3 +87,46 @@ pub async fn hit(
         retry_after,
     })
 }
+
+/// Reports whether one more hit would stay within the limit, without
+/// recording anything.
+///
+/// Used for failure-only limits (sign-in, reauthentication): the check
+/// happens before the attempt, and only failed attempts call `hit`.
+pub async fn peek(
+    pool: &PgPool,
+    scope: &str,
+    key_digest: &[u8; 32],
+    policy: RateLimitPolicy,
+) -> Result<RateLimitDecision, sqlx::Error> {
+    let current = sqlx::query_as::<_, (i32, f64)>(
+        r#"
+        SELECT
+            hits,
+            GREATEST(
+                EXTRACT(EPOCH FROM (expires_at - clock_timestamp())),
+                0
+            )::double precision
+        FROM iam.rate_limit_buckets
+        WHERE scope = $1
+            AND key_digest = $2
+            AND expires_at > clock_timestamp()
+        "#,
+    )
+    .bind(scope)
+    .bind(&key_digest[..])
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(match current {
+        None => RateLimitDecision {
+            allowed: true,
+            retry_after: Duration::ZERO,
+        },
+
+        Some((hits, remaining_seconds)) => RateLimitDecision {
+            allowed: u32::try_from(hits).is_ok_and(|hits| hits < policy.max_hits),
+            retry_after: Duration::from_secs(remaining_seconds.ceil().max(1.0) as u64),
+        },
+    })
+}

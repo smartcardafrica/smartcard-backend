@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (LOT-04.1).
+Validated: automated suites, `test-database.sh` and manual Mailpit
+flow (commits `a51ca05`, `1bb25bf`).
 
 ## Context
 

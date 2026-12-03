@@ -171,10 +171,7 @@ pub async fn connect(config: &DatabaseConfig) -> Result<PgPool> {
     let startup = async {
         let pool = open_pool(config, API_ROLE).await?;
 
-        ensure!(
-            is_ready(&pool, config.readiness_timeout).await,
-            "Required database foundation is unavailable"
-        );
+        ensure_requirements(&pool, API_REQUIREMENTS, config.readiness_timeout).await?;
 
         Ok(pool)
     };
@@ -189,10 +186,7 @@ pub async fn connect_worker(config: &DatabaseConfig) -> Result<PgPool> {
     let startup = async {
         let pool = open_pool(config, WORKER_ROLE).await?;
 
-        ensure!(
-            is_worker_ready(&pool, config.readiness_timeout).await,
-            "Required worker database foundation is unavailable"
-        );
+        ensure_requirements(&pool, WORKER_REQUIREMENTS, config.readiness_timeout).await?;
 
         Ok(pool)
     };
@@ -202,54 +196,100 @@ pub async fn connect_worker(config: &DatabaseConfig) -> Result<PgPool> {
         .map_err(|_| anyhow!("PostgreSQL startup deadline exceeded"))?
 }
 
-/// Checks database connectivity and required schema availability.
-pub async fn is_ready(pool: &PgPool, deadline: Duration) -> bool {
-    let check = sqlx::query_scalar::<_, bool>(
+/// Tables and privileges the API needs: (relation, privilege).
+const API_REQUIREMENTS: &[(&str, &str)] = &[
+    ("operations.audit_events", "INSERT"),
+    ("operations.outbox", "INSERT"),
+    ("operations.idempotency_records", "SELECT"),
+    ("iam.users", "INSERT"),
+    ("iam.auth_challenges", "INSERT"),
+    ("iam.rate_limit_buckets", "INSERT"),
+    ("iam.email_envelopes", "INSERT"),
+    ("iam.sessions", "INSERT"),
+];
+
+/// Tables and privileges the worker needs: (relation, privilege).
+const WORKER_REQUIREMENTS: &[(&str, &str)] = &[
+    ("operations.outbox", "SELECT"),
+    ("iam.email_envelopes", "DELETE"),
+];
+
+/// Returns the requirements that are not met, as `relation (PRIVILEGE)`.
+///
+/// A missing table usually means a migration was not applied.
+pub async fn missing_requirements(
+    pool: &PgPool,
+    requirements: &[(&str, &str)],
+) -> Result<Vec<String>, sqlx::Error> {
+    let relations: Vec<&str> = requirements.iter().map(|(relation, _)| *relation).collect();
+    let privileges: Vec<&str> = requirements
+        .iter()
+        .map(|(_, privilege)| *privilege)
+        .collect();
+
+    sqlx::query_scalar::<_, String>(
         r#"
-        SELECT
-            to_regclass('operations.audit_events') IS NOT NULL
-            AND to_regclass('operations.outbox') IS NOT NULL
-            AND to_regclass('operations.idempotency_records') IS NOT NULL
-            AND has_table_privilege(
+        SELECT requirement.relation || ' (' || requirement.privilege || ')'
+        FROM unnest($1::text[], $2::text[])
+            WITH ORDINALITY AS requirement(relation, privilege, position)
+        WHERE CASE
+            WHEN to_regclass(requirement.relation) IS NULL THEN TRUE
+            ELSE NOT has_table_privilege(
                 current_user,
-                'operations.audit_events',
-                'INSERT'
+                to_regclass(requirement.relation),
+                requirement.privilege
             )
-            AND has_table_privilege(
-                current_user,
-                'operations.outbox',
-                'INSERT'
-            )
-            AND has_table_privilege(
-                current_user,
-                'operations.idempotency_records',
-                'SELECT'
-            )
-            AND to_regclass('iam.users') IS NOT NULL
-            AND to_regclass('iam.email_envelopes') IS NOT NULL
-            AND has_table_privilege(current_user, 'iam.users', 'INSERT')
-            AND has_table_privilege(current_user, 'iam.email_envelopes', 'INSERT')
+        END
+        ORDER BY requirement.position
         "#,
     )
-    .fetch_one(pool);
+    .bind(&relations)
+    .bind(&privileges)
+    .fetch_all(pool)
+    .await
+}
 
-    matches!(timeout(deadline, check).await, Ok(Ok(true)))
+/// Checks database connectivity and required schema availability.
+pub async fn is_ready(pool: &PgPool, deadline: Duration) -> bool {
+    requirements_met(pool, API_REQUIREMENTS, deadline).await
 }
 
 /// Checks the tables and privileges required by the worker.
 pub async fn is_worker_ready(pool: &PgPool, deadline: Duration) -> bool {
-    let check = sqlx::query_scalar::<_, bool>(
-        r#"
-        SELECT
-            to_regclass('operations.outbox') IS NOT NULL
-            AND to_regclass('iam.email_envelopes') IS NOT NULL
-            AND has_table_privilege(current_user, 'operations.outbox', 'SELECT')
-            AND has_table_privilege(current_user, 'iam.email_envelopes', 'DELETE')
-        "#,
-    )
-    .fetch_one(pool);
+    requirements_met(pool, WORKER_REQUIREMENTS, deadline).await
+}
 
-    matches!(timeout(deadline, check).await, Ok(Ok(true)))
+async fn requirements_met(
+    pool: &PgPool,
+    requirements: &[(&str, &str)],
+    deadline: Duration,
+) -> bool {
+    matches!(
+        timeout(deadline, missing_requirements(pool, requirements)).await,
+        Ok(Ok(missing)) if missing.is_empty()
+    )
+}
+
+/// Fails startup with the list of unmet requirements.
+async fn ensure_requirements(
+    pool: &PgPool,
+    requirements: &[(&str, &str)],
+    deadline: Duration,
+) -> Result<()> {
+    let missing = timeout(deadline, missing_requirements(pool, requirements))
+        .await
+        .map_err(|_| anyhow!("Database readiness check timed out"))?
+        .map_err(|_| anyhow!("Database readiness check failed"))?;
+
+    ensure!(
+        missing.is_empty(),
+        "Required database foundation is unavailable: missing {}. \
+         Apply migrations with `sqlx migrate run --source migrations` \
+         using the smartcard_migrator role.",
+        missing.join(", ")
+    );
+
+    Ok(())
 }
 
 /// Attempts to release all database connections before the deadline.

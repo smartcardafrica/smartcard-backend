@@ -4,5 +4,6 @@ pub mod environment;
 pub mod http;
 pub mod iam;
 pub mod log;
+pub mod proxy;
 pub mod settings;
 pub mod telemetry;

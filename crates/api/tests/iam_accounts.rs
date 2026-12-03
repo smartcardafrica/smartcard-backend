@@ -6,8 +6,12 @@ use std::{env, sync::Mutex};
 
 use axum::{
     body::Body,
-    http::{Method, Request, StatusCode, header::CONTENT_TYPE},
+    http::{
+        Method, Request, StatusCode,
+        header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE},
+    },
 };
+use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -623,8 +627,35 @@ async fn assert_http_contract(harness: &Harness) {
 
     context.set_ready(true);
 
+    // Browser flow: pre-session cookie and CSRF token first.
+    let csrf = build_with_context(&context)
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/csrf")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let cookie = csrf.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let body = csrf.into_body().collect().await.unwrap().to_bytes();
+    let csrf_token = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
     let send = |uri: &'static str, body: serde_json::Value| {
         let router = build_with_context(&context);
+        let cookie = cookie.clone();
+        let csrf_token = csrf_token.clone();
 
         async move {
             router
@@ -633,6 +664,9 @@ async fn assert_http_contract(harness: &Harness) {
                         .method(Method::POST)
                         .uri(uri)
                         .header(CONTENT_TYPE, "application/json")
+                        .header(ORIGIN, "http://localhost:3000")
+                        .header(COOKIE, cookie)
+                        .header("x-csrf-token", csrf_token)
                         .body(Body::from(body.to_string()))
                         .unwrap(),
                 )

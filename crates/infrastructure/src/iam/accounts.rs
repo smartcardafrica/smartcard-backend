@@ -12,7 +12,7 @@ use smartcard_application::{
     outbox::OutboxEvent,
 };
 use smartcard_domain::{
-    iam::{ChallengePurpose, DisplayName, EmailAddress, Password, UserStatus},
+    iam::{ChallengePurpose, DisplayName, EmailAddress, Password, PasswordPolicyError, UserStatus},
     identifiers::{AuthChallengeId, EmailEnvelopeId, EventId, UserId},
 };
 use sqlx::{PgPool, Postgres, Transaction};
@@ -43,21 +43,60 @@ pub struct AccountSettings {
 
     pub registration_limit: RateLimitPolicy,
     pub resend_limit: RateLimitPolicy,
+
+    /// Customer web sessions: inactivity and absolute lifetimes.
+    pub session_idle_ttl: Duration,
+    pub session_absolute_ttl: Duration,
+
+    pub password_reset_ttl: Duration,
+
+    /// Failed sign-ins per address and client IP.
+    pub login_account_ip_limit: RateLimitPolicy,
+
+    /// Failed sign-ins per address from any IP (distributed guessing).
+    pub login_account_limit: RateLimitPolicy,
+
+    pub password_reset_limit: RateLimitPolicy,
+
+    /// Failed current-password confirmations per account.
+    pub reauth_limit: RateLimitPolicy,
 }
 
 impl AccountSettings {
     pub fn for_testing() -> Self {
+        const MINUTE: Duration = Duration::from_secs(60);
+        const HOUR: Duration = Duration::from_secs(60 * 60);
+
         Self {
             web_public_base_url: "http://localhost:3000".to_owned(),
-            email_verification_ttl: Duration::from_secs(24 * 60 * 60),
-            email_envelope_ttl: Duration::from_secs(60 * 60),
+            email_verification_ttl: 24 * HOUR,
+            email_envelope_ttl: HOUR,
             registration_limit: RateLimitPolicy {
                 max_hits: 5,
-                window: Duration::from_secs(60 * 60),
+                window: HOUR,
             },
             resend_limit: RateLimitPolicy {
                 max_hits: 3,
-                window: Duration::from_secs(60 * 60),
+                window: HOUR,
+            },
+            session_idle_ttl: 24 * HOUR,
+            session_absolute_ttl: 7 * 24 * HOUR,
+            password_reset_ttl: 30 * MINUTE,
+            login_account_ip_limit: RateLimitPolicy {
+                max_hits: 5,
+                window: 15 * MINUTE,
+            },
+            login_account_limit: RateLimitPolicy {
+                max_hits: 20,
+                window: 15 * MINUTE,
+            },
+            password_reset_limit: RateLimitPolicy {
+                max_hits: 3,
+                window: 15 * MINUTE,
+            },
+            reauth_limit: RateLimitPolicy {
+                max_hits: 5,
+                window: 15 * MINUTE,
             },
         }
     }
@@ -79,6 +118,24 @@ pub struct RegisterUser {
 pub enum AccountError {
     #[error("the challenge is invalid or expired")]
     InvalidChallenge,
+
+    #[error("the credentials are invalid")]
+    InvalidCredentials,
+
+    #[error("the email address is not verified")]
+    EmailNotVerified,
+
+    #[error("the session is missing, expired or revoked")]
+    SessionInvalid,
+
+    #[error("the current password is incorrect")]
+    ReauthenticationFailed,
+
+    #[error("the resource was not found")]
+    NotFound,
+
+    #[error("the new password does not satisfy the policy")]
+    WeakPassword(PasswordPolicyError),
 
     #[error("rate limit exceeded")]
     RateLimited { retry_after: Duration },
@@ -103,18 +160,18 @@ pub enum AccountError {
 /// after commit, never inside the HTTP request.
 #[derive(Clone)]
 pub struct IamAccounts {
-    inner: Arc<IamAccountsInner>,
+    pub(super) inner: Arc<IamAccountsInner>,
 }
 
-struct IamAccountsInner {
-    pool: PgPool,
-    hasher: Argon2idHasher,
-    envelope_keyring: EnvelopeKeyring,
-    lookup_key: LookupKey,
-    settings: AccountSettings,
+pub(super) struct IamAccountsInner {
+    pub(super) pool: PgPool,
+    pub(super) hasher: Argon2idHasher,
+    pub(super) envelope_keyring: EnvelopeKeyring,
+    pub(super) lookup_key: LookupKey,
+    pub(super) settings: AccountSettings,
 }
 
-type ExistingUserRow = (Uuid, String, Option<String>);
+pub(super) type ExistingUserRow = (Uuid, String, Option<String>);
 
 impl IamAccounts {
     pub fn new(
@@ -275,6 +332,7 @@ impl IamAccounts {
                         display_name,
                         action_url: None,
                         expires_in_hours: None,
+                        expires_in_minutes: None,
                     },
                 )
                 .await?;
@@ -411,7 +469,7 @@ impl IamAccounts {
         Ok(())
     }
 
-    async fn enforce_limit(
+    pub(super) async fn enforce_limit(
         &self,
         scope: &str,
         email: &EmailAddress,
@@ -440,46 +498,13 @@ impl IamAccounts {
         request_id: &str,
     ) -> Result<(), AccountError> {
         let settings = &self.inner.settings;
-        let purpose = ChallengePurpose::EmailVerification;
 
-        sqlx::query(
-            r#"
-            UPDATE iam.auth_challenges
-            SET revoked_at = clock_timestamp()
-            WHERE user_id = $1
-                AND purpose = $2
-                AND consumed_at IS NULL
-                AND revoked_at IS NULL
-            "#,
+        let token = issue_challenge(
+            transaction,
+            user_id,
+            ChallengePurpose::EmailVerification,
+            settings.email_verification_ttl,
         )
-        .bind(user_id.as_uuid())
-        .bind(purpose.as_str())
-        .execute(&mut **transaction)
-        .await?;
-
-        let token = SecretToken::generate()?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO iam.auth_challenges (
-                id,
-                user_id,
-                purpose,
-                token_digest,
-                expires_at
-            )
-            VALUES (
-                $1, $2, $3, $4,
-                clock_timestamp() + make_interval(secs => $5::double precision)
-            )
-            "#,
-        )
-        .bind(AuthChallengeId::generate().as_uuid())
-        .bind(user_id.as_uuid())
-        .bind(purpose.as_str())
-        .bind(&token.digest()[..])
-        .bind(settings.email_verification_ttl.as_secs_f64())
-        .execute(&mut **transaction)
         .await?;
 
         // The token travels in the URL fragment: browsers never send
@@ -499,6 +524,7 @@ impl IamAccounts {
                 display_name: (!display_name.is_empty()).then(|| display_name.to_owned()),
                 action_url: Some(action_url),
                 expires_in_hours: Some(settings.verification_ttl_hours()),
+                expires_in_minutes: None,
             },
         )
         .await?;
@@ -520,7 +546,7 @@ impl IamAccounts {
     }
 
     /// Encrypts an email and queues its delivery in the same transaction.
-    async fn queue_email(
+    pub(super) async fn queue_email(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         content: EmailEnvelopeContent,
@@ -553,7 +579,59 @@ impl IamAccounts {
     }
 }
 
-async fn lock_user_by_email(
+/// Revokes the open challenge of a purpose and issues a new one.
+///
+/// Returns the one-time token; only its digest is stored.
+pub(super) async fn issue_challenge(
+    transaction: &mut Transaction<'_, Postgres>,
+    user_id: UserId,
+    purpose: ChallengePurpose,
+    ttl: Duration,
+) -> Result<SecretToken, AccountError> {
+    sqlx::query(
+        r#"
+        UPDATE iam.auth_challenges
+        SET revoked_at = clock_timestamp()
+        WHERE user_id = $1
+            AND purpose = $2
+            AND consumed_at IS NULL
+            AND revoked_at IS NULL
+        "#,
+    )
+    .bind(user_id.as_uuid())
+    .bind(purpose.as_str())
+    .execute(&mut **transaction)
+    .await?;
+
+    let token = SecretToken::generate()?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO iam.auth_challenges (
+            id,
+            user_id,
+            purpose,
+            token_digest,
+            expires_at
+        )
+        VALUES (
+            $1, $2, $3, $4,
+            clock_timestamp() + make_interval(secs => $5::double precision)
+        )
+        "#,
+    )
+    .bind(AuthChallengeId::generate().as_uuid())
+    .bind(user_id.as_uuid())
+    .bind(purpose.as_str())
+    .bind(&token.digest()[..])
+    .bind(ttl.as_secs_f64())
+    .execute(&mut **transaction)
+    .await?;
+
+    Ok(token)
+}
+
+pub(super) async fn lock_user_by_email(
     transaction: &mut Transaction<'_, Postgres>,
     email: &EmailAddress,
 ) -> Result<Option<ExistingUserRow>, sqlx::Error> {
@@ -570,11 +648,32 @@ async fn lock_user_by_email(
     .await
 }
 
-fn audit_event(
+pub(super) fn audit_event(
     actor_kind: ActorKind,
     actor_id: Option<UserId>,
     action: &str,
     resource_id: UserId,
+    outcome: AuditOutcome,
+    request_id: &str,
+) -> AuditEvent {
+    resource_audit_event(
+        actor_kind,
+        actor_id,
+        action,
+        AUDIT_RESOURCE_USER,
+        resource_id.as_uuid(),
+        outcome,
+        request_id,
+    )
+}
+
+/// Builds an audit event for any IAM resource.
+pub(super) fn resource_audit_event(
+    actor_kind: ActorKind,
+    actor_id: Option<UserId>,
+    action: &str,
+    resource_type: &str,
+    resource_id: Uuid,
     outcome: AuditOutcome,
     request_id: &str,
 ) -> AuditEvent {
@@ -583,8 +682,8 @@ fn audit_event(
         actor_id: actor_id.map(UserId::as_uuid),
         actor_kind,
         action: action.to_owned(),
-        resource_type: AUDIT_RESOURCE_USER.to_owned(),
-        resource_id: Some(resource_id.as_uuid()),
+        resource_type: resource_type.to_owned(),
+        resource_id: Some(resource_id),
         outcome,
         reason: None,
         request_id: request_id.to_owned(),

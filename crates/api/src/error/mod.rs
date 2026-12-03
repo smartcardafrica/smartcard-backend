@@ -1,3 +1,5 @@
+pub mod iam;
+
 use axum::{
     Json,
     body::Body,
@@ -96,7 +98,59 @@ impl AppError {
             "The link is invalid or has expired",
         )
     }
+    /// No session was presented.
+    pub fn auth_required() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "AUTH_REQUIRED",
+            "Authentication is required",
+        )
+    }
 
+    /// A session was presented but is expired, revoked or unknown.
+    pub fn session_expired() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "SESSION_EXPIRED",
+            "The session has expired",
+        )
+    }
+
+    /// Generic sign-in failure: never says which part was wrong.
+    pub fn invalid_credentials() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CREDENTIALS",
+            "The email address or password is incorrect",
+        )
+    }
+
+    /// Correct credentials for an account whose email is not verified.
+    pub fn email_not_verified() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "EMAIL_NOT_VERIFIED",
+            "The email address must be verified first",
+        )
+    }
+
+    /// Missing or invalid CSRF token, or untrusted `Origin`.
+    pub fn csrf_invalid() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "CSRF_INVALID",
+            "The request could not be verified",
+        )
+    }
+
+    /// The current password confirmation failed.
+    pub fn reauth_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "REAUTH_REQUIRED",
+            "The current password is incorrect",
+        )
+    }
     /// Anti-abuse limit reached. Callers add a `Retry-After` header.
     pub fn rate_limited() -> Self {
         Self::new(
@@ -392,5 +446,44 @@ mod tests {
 
         assert_eq!(error.status, framework.status);
         assert_eq!(error.code, framework.code);
+    }
+
+    #[test]
+    fn iam_errors_use_dedicated_codes() {
+        for (error, status, code) in [
+            (
+                AppError::auth_required(),
+                StatusCode::UNAUTHORIZED,
+                "AUTH_REQUIRED",
+            ),
+            (
+                AppError::session_expired(),
+                StatusCode::UNAUTHORIZED,
+                "SESSION_EXPIRED",
+            ),
+            (
+                AppError::invalid_credentials(),
+                StatusCode::UNAUTHORIZED,
+                "INVALID_CREDENTIALS",
+            ),
+            (
+                AppError::email_not_verified(),
+                StatusCode::FORBIDDEN,
+                "EMAIL_NOT_VERIFIED",
+            ),
+            (
+                AppError::csrf_invalid(),
+                StatusCode::FORBIDDEN,
+                "CSRF_INVALID",
+            ),
+            (
+                AppError::reauth_required(),
+                StatusCode::FORBIDDEN,
+                "REAUTH_REQUIRED",
+            ),
+        ] {
+            assert_eq!(error.status, status);
+            assert_eq!(error.code, code);
+        }
     }
 }

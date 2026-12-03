@@ -6,6 +6,7 @@ use url::Url;
 
 use super::{
     environment::Environment,
+    proxy::TrustedProxies,
     settings::{parse_env, read_env},
 };
 
@@ -20,6 +21,9 @@ pub struct HttpConfig {
     pub max_body_bytes: usize,
     pub docs_enabled: bool,
     pub cors_allowed_origins: Vec<HeaderValue>,
+
+    /// Reverse proxies (Traefik) allowed to set `X-Forwarded-For`.
+    pub trusted_proxies: TrustedProxies,
 }
 
 impl HttpConfig {
@@ -33,6 +37,8 @@ impl HttpConfig {
             docs_enabled: environment.is_development() || environment.is_testing(),
 
             cors_allowed_origins: Vec::new(),
+
+            trusted_proxies: TrustedProxies::default(),
         }
     }
 
@@ -63,6 +69,8 @@ impl HttpConfig {
             )?,
 
             cors_allowed_origins: parse_origins(&origins)?,
+
+            trusted_proxies: TrustedProxies::parse(&read_env("HTTP_TRUSTED_PROXIES", "")?)?,
         })
     }
 

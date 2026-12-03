@@ -28,12 +28,38 @@ pub const AUDIT_EMAIL_VERIFICATION_ISSUED: &str = "iam.email_verification.issued
 /// An email address was verified and the account activated.
 pub const AUDIT_EMAIL_VERIFIED: &str = "iam.email.verified";
 
+/// Audit resource type for web sessions.
+pub const AUDIT_RESOURCE_SESSION: &str = "iam.session";
+
+/// A user signed in and a session was created.
+pub const AUDIT_LOGIN_SUCCEEDED: &str = "iam.login.succeeded";
+
+/// A sign-in attempt for an existing account was rejected.
+pub const AUDIT_LOGIN_FAILED: &str = "iam.login.failed";
+
+/// A session was revoked (logout, user action, rotation).
+pub const AUDIT_SESSION_REVOKED: &str = "iam.session.revoked";
+
+/// All sessions of an account were revoked by its owner.
+pub const AUDIT_SESSIONS_REVOKED_ALL: &str = "iam.sessions.revoked_all";
+
+/// A password reset link was issued.
+pub const AUDIT_PASSWORD_RESET_ISSUED: &str = "iam.password_reset.issued";
+
+/// A password was replaced through a reset link.
+pub const AUDIT_PASSWORD_RESET_COMPLETED: &str = "iam.password_reset.completed";
+
+/// A password was changed by its authenticated owner.
+pub const AUDIT_PASSWORD_CHANGED: &str = "iam.password.changed";
+
 /// Transactional email templates rendered by the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EmailTemplate {
     EmailVerification,
     AccountAlreadyExists,
+    PasswordReset,
+    PasswordChanged,
 }
 
 impl EmailTemplate {
@@ -42,6 +68,8 @@ impl EmailTemplate {
         match self {
             Self::EmailVerification => "EMAIL_VERIFICATION",
             Self::AccountAlreadyExists => "ACCOUNT_ALREADY_EXISTS",
+            Self::PasswordReset => "PASSWORD_RESET",
+            Self::PasswordChanged => "PASSWORD_CHANGED",
         }
     }
 }
@@ -55,6 +83,9 @@ pub struct EmailEnvelopeContent {
     pub display_name: Option<String>,
     pub action_url: Option<String>,
     pub expires_in_hours: Option<u32>,
+
+    #[serde(default)]
+    pub expires_in_minutes: Option<u32>,
 }
 
 /// The content contains personal data and one-time secrets.
@@ -100,6 +131,8 @@ mod tests {
         for template in [
             EmailTemplate::EmailVerification,
             EmailTemplate::AccountAlreadyExists,
+            EmailTemplate::PasswordReset,
+            EmailTemplate::PasswordChanged,
         ] {
             assert_eq!(serde_json::to_value(template).unwrap(), template.as_str());
         }
@@ -134,6 +167,7 @@ mod tests {
             display_name: Some("Afi".to_owned()),
             action_url: Some("https://example.org/#token=abc".to_owned()),
             expires_in_hours: Some(24),
+            expires_in_minutes: None,
         };
 
         let output = format!("{content:?}");

@@ -3,6 +3,7 @@
 //! - one-time tokens: 256-bit CSPRNG values, stored only as SHA-256 digests;
 //! - email envelopes: XChaCha20-Poly1305 with key identifiers for rotation;
 //! - lookup keys: HMAC-SHA-256 pseudonyms for anti-abuse counters.
+//! - CSRF keys: HMAC-SHA-256 tokens bound to a session or pre-session.
 
 use std::fmt;
 
@@ -31,6 +32,10 @@ pub const ENVELOPE_NONCE_BYTES: usize = 24;
 const MAX_KEY_ID_LENGTH: usize = 32;
 const MAX_ENVELOPE_KEYS: usize = 8;
 const ENVELOPE_AAD_CONTEXT: &str = "smartcard/email-envelope/v1";
+
+const CSRF_CONTEXT: &str = "smartcard/csrf/v1";
+const CSRF_NONCE_BYTES: usize = 16;
+const CSRF_MAC_BYTES: usize = 32;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -349,6 +354,102 @@ impl fmt::Debug for LookupKey {
     }
 }
 
+/// What a CSRF token is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CsrfBinding {
+    /// Digest of the authenticated session secret.
+    Session,
+
+    /// Digest of the anonymous pre-session secret (login, registration).
+    PreSession,
+}
+
+impl CsrfBinding {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::PreSession => "pre-session",
+        }
+    }
+}
+
+/// HMAC key for signed double-submit CSRF tokens.
+///
+/// A token is `nonce || HMAC(key, context, binding kind, binding digest,
+/// nonce)`. It is useless without the HttpOnly cookie it is bound to,
+/// and it cannot be forged without the key. No server state is needed.
+#[derive(Clone)]
+pub struct CsrfKey(SymmetricKey);
+
+impl CsrfKey {
+    pub const fn new(key: SymmetricKey) -> Self {
+        Self(key)
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        Ok(Self(SymmetricKey::parse(value)?))
+    }
+
+    /// Returns a deterministic key for tests. Never use in deployments.
+    pub fn for_testing() -> Self {
+        Self(SymmetricKey::from_bytes([0x44; SYMMETRIC_KEY_BYTES]))
+    }
+
+    pub fn key(&self) -> &SymmetricKey {
+        &self.0
+    }
+
+    /// Issues a token bound to the digest of a cookie secret.
+    pub fn issue(&self, kind: CsrfBinding, binding: &[u8; 32]) -> Result<String, CryptoError> {
+        let nonce = random_bytes::<CSRF_NONCE_BYTES>()?;
+
+        let mut token = Vec::with_capacity(CSRF_NONCE_BYTES + CSRF_MAC_BYTES);
+        token.extend_from_slice(&nonce);
+        token.extend_from_slice(&self.mac(kind, binding, &nonce).finalize().into_bytes());
+
+        Ok(URL_SAFE_NO_PAD.encode(token))
+    }
+
+    /// Verifies a token in constant time.
+    pub fn verify(&self, token: &str, kind: CsrfBinding, binding: &[u8; 32]) -> bool {
+        if token.len() > 128 {
+            return false;
+        }
+
+        let Ok(decoded) = URL_SAFE_NO_PAD.decode(token) else {
+            return false;
+        };
+
+        if decoded.len() != CSRF_NONCE_BYTES + CSRF_MAC_BYTES {
+            return false;
+        }
+
+        let (nonce, tag) = decoded.split_at(CSRF_NONCE_BYTES);
+
+        self.mac(kind, binding, nonce).verify_slice(tag).is_ok()
+    }
+
+    fn mac(&self, kind: CsrfBinding, binding: &[u8; 32], nonce: &[u8]) -> HmacSha256 {
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(&self.0.0)
+            .expect("HMAC accepts keys of any length");
+
+        mac.update(CSRF_CONTEXT.as_bytes());
+        mac.update(&[0]);
+        mac.update(kind.label().as_bytes());
+        mac.update(&[0]);
+        mac.update(binding);
+        mac.update(nonce);
+
+        mac
+    }
+}
+
+impl fmt::Debug for CsrfKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CsrfKey(<redacted>)")
+    }
+}
+
 fn validate_key_id(key_id: &str) -> Result<()> {
     if key_id.is_empty()
         || key_id.len() > MAX_KEY_ID_LENGTH
@@ -596,5 +697,42 @@ mod tests {
         let other_key = LookupKey::new(SymmetricKey::from_bytes([0x33; 32]));
 
         assert_ne!(first, other_key.digest("iam.register", "user@example.org"));
+    }
+
+    #[test]
+    fn csrf_tokens_are_bound_to_kind_and_binding() {
+        let key = CsrfKey::for_testing();
+        let binding = sha256(b"session-secret");
+
+        let token = key.issue(CsrfBinding::Session, &binding).unwrap();
+
+        assert!(key.verify(&token, CsrfBinding::Session, &binding));
+        assert!(!key.verify(&token, CsrfBinding::PreSession, &binding));
+        assert!(!key.verify(&token, CsrfBinding::Session, &sha256(b"other")));
+
+        let other_key = CsrfKey::new(SymmetricKey::from_bytes([0x55; 32]));
+
+        assert!(!other_key.verify(&token, CsrfBinding::Session, &binding));
+    }
+
+    #[test]
+    fn csrf_tokens_are_unique_and_reject_garbage() {
+        let key = CsrfKey::for_testing();
+        let binding = sha256(b"pre-session");
+
+        let first = key.issue(CsrfBinding::PreSession, &binding).unwrap();
+        let second = key.issue(CsrfBinding::PreSession, &binding).unwrap();
+
+        assert_ne!(first, second);
+
+        for garbage in [
+            "",
+            "abc",
+            "!!!!",
+            &"A".repeat(200),
+            &first[..first.len() - 1],
+        ] {
+            assert!(!key.verify(garbage, CsrfBinding::PreSession, &binding));
+        }
     }
 }

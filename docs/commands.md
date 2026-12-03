@@ -203,17 +203,66 @@ CTRL+C or SIGTERM after finishing the current event.
 Real delivery tests (Gmail application password, Brevo) only change
 the `SMTP_*` variables of `.env.worker`.
 
-## 12. Manual account flow
+## 9. Manual account flow
 
-    curl -i -X POST http://127.0.0.1:8000/api/v1/auth/register \
-        -H 'Content-Type: application/json' \
-        -d '{"email":"afi@example.test","password":"correct horse battery staple","display_name":"Afi"}'
+Unsafe requests under `/api/v1/auth` and `/api/v1/me` need an `Origin`
+equal to the origin of `WEB_PUBLIC_BASE_URL` and a CSRF token bound to
+a cookie. The cookies carry `Secure`, so curl does not replay them over
+plain HTTP: send the `Cookie` header explicitly.
+
+```bash
+API=http://127.0.0.1:8000/api/v1
+ORIGIN=http://localhost:3000
+
+# 1. Pre-session cookie and CSRF token
+curl -si $API/auth/csrf | tee /tmp/csrf.txt
+PRE=$(grep -o '__Host-sc_presession=[^;]*' /tmp/csrf.txt)
+CSRF=$(grep -o '"csrf_token":"[^"]*' /tmp/csrf.txt | cut -d'"' -f4)
+
+# 2. Registration
+curl -i -X POST $API/auth/register \
+    -H "Origin: $ORIGIN" -H "Cookie: $PRE" -H "X-CSRF-Token: $CSRF" \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"afi@example.test","password":"correct horse battery staple","display_name":"Afi"}'
+```
 
 Open the email in Mailpit, copy the value after `#token=`, then:
 
-    curl -i -X POST http://127.0.0.1:8000/api/v1/auth/email/verify \
-        -H 'Content-Type: application/json' \
-        -d '{"token":"<token>"}'
+```bash
+curl -i -X POST $API/auth/email/verify \
+    -H "Origin: $ORIGIN" -H "Cookie: $PRE" -H "X-CSRF-Token: $CSRF" \
+    -H 'Content-Type: application/json' \
+    -d '{"token":"<token>"}'
+```
+
+## 12. Manual session flow
+
+```bash
+# Login: returns a new CSRF token bound to the session cookie
+curl -si -X POST $API/auth/login \
+    -H "Origin: $ORIGIN" -H "Cookie: $PRE" -H "X-CSRF-Token: $CSRF" \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"afi@example.test","password":"correct horse battery staple"}' \
+    | tee /tmp/login.txt
+SESSION=$(grep -o '__Host-sc_session=[^;]*' /tmp/login.txt)
+CSRF=$(grep -o '"csrf_token":"[^"]*' /tmp/login.txt | cut -d'"' -f4)
+
+curl -i $API/me -H "Cookie: $SESSION"
+curl -i $API/me/sessions -H "Cookie: $SESSION"
+
+curl -i -X POST $API/auth/logout \
+    -H "Origin: $ORIGIN" -H "Cookie: $SESSION" -H "X-CSRF-Token: $CSRF"
+```
+
+Password reset: `POST $API/auth/password/reset/request` with
+`{"email":"..."}`, copy the token after `/reset-password#token=` in
+Mailpit, then `POST $API/auth/password/reset/confirm` with
+`{"token":"...","new_password":"..."}`. Both need the pre-session
+cookie and CSRF token. Every session of the account is revoked and no
+session is opened: sign in again.
+
+After `POST /me/password/change` (204, new session cookie), fetch a
+new CSRF token with `GET $API/auth/csrf` and the new cookie.
 
 ## 13. Common password list
 
@@ -223,3 +272,18 @@ Open the email in Mailpit, copy the value after `#token=`, then:
 
 The script downloads a pinned SecLists file (MIT), verifies its
 checksum and keeps entries of 15 to 128 characters.
+
+## 14. Application keys
+
+The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
+`CRYPTO_ENVELOPE_ACTIVE_KEY_ID`, `CRYPTO_LOOKUP_KEY` and
+`CRYPTO_CSRF_KEY`.
+
+```bash
+./scripts/generate-key.sh   # envelope key
+./scripts/generate-key.sh   # lookup key (must differ)
+./scripts/generate-key.sh   # CSRF key (must differ from both)
+```
+
+Copy the envelope keyring to both `.env` and `.env.worker`.
+The lookup and CSRF keys belong to the API only.

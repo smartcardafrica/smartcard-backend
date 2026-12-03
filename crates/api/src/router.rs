@@ -1,6 +1,7 @@
 use axum::{
     Router,
-    routing::{get, post},
+    middleware::from_fn_with_state,
+    routing::{delete, get, post},
 };
 
 use utoipa::OpenApi;
@@ -8,29 +9,62 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     context::AppContext,
-    controllers::{auth, health, hello},
-    middlewares::{request_id::with_request_ids, with_http_middleware},
+    controllers::{auth, health, hello, me},
+    middlewares::{csrf, request_id::with_request_ids, with_http_middleware},
     openapi::ApiDoc,
 };
 
 /// Builds version-one application endpoints.
-fn api_v1_router() -> Router<AppContext> {
+fn api_v1_router(context: &AppContext) -> Router<AppContext> {
     Router::new()
         .route("/hello", get(hello::hello_handler))
-        .merge(auth_router())
+        .merge(browser_router(context))
 }
 
-/// Builds public account endpoints (LOT-04.1).
+/// Builds the endpoints used by browsers with cookies.
 ///
-/// CSRF and Origin checks are added with sessions in LOT-04.2.
+/// Every unsafe request of this group goes through the CSRF and `Origin`
+/// checks. New cookie-authenticated modules must be merged here.
+fn browser_router(context: &AppContext) -> Router<AppContext> {
+    Router::new()
+        .merge(auth_router())
+        .merge(me_router())
+        .route_layer(from_fn_with_state(context.clone(), csrf::protect))
+}
+
+/// Builds public authentication endpoints.
 fn auth_router() -> Router<AppContext> {
     Router::new()
+        .route("/auth/csrf", get(auth::csrf_handler))
         .route("/auth/register", post(auth::register_handler))
         .route("/auth/email/verify", post(auth::verify_email_handler))
         .route(
             "/auth/email/resend",
             post(auth::resend_verification_handler),
         )
+        .route("/auth/login", post(auth::login_handler))
+        .route("/auth/logout", post(auth::logout_handler))
+        .route(
+            "/auth/password/reset/request",
+            post(auth::password_reset_request_handler),
+        )
+        .route(
+            "/auth/password/reset/confirm",
+            post(auth::password_reset_confirm_handler),
+        )
+}
+
+/// Builds endpoints of the authenticated customer.
+fn me_router() -> Router<AppContext> {
+    Router::new()
+        .route("/me", get(me::me_handler))
+        .route("/me/sessions", get(me::sessions_handler))
+        .route("/me/sessions/{id}", delete(me::revoke_session_handler))
+        .route(
+            "/me/sessions/revoke-all",
+            post(me::revoke_all_sessions_handler),
+        )
+        .route("/me/password/change", post(me::change_password_handler))
 }
 
 /// Builds operational health endpoints.
@@ -47,7 +81,7 @@ pub fn build_base(context: &AppContext) -> Router {
     let config = context.config();
 
     let mut router: Router = Router::new()
-        .nest("/api/v1", api_v1_router())
+        .nest("/api/v1", api_v1_router(context))
         .merge(health_router())
         .with_state(context.clone());
 
