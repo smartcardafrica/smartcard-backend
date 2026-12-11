@@ -169,7 +169,7 @@ impl IamAccounts {
             r#"
             SELECT id, status, password_hash, display_name
             FROM iam.users
-            WHERE email_normalized = $1
+            WHERE email_normalized = $1 AND account_type = 'CUSTOMER'
             "#,
         )
         .bind(email.as_str())
@@ -245,7 +245,13 @@ impl IamAccounts {
         }
 
         let (actor, token) = self
-            .insert_session(&mut transaction, user_id, meta.user_agent.as_deref())
+            .insert_session(
+                &mut transaction,
+                user_id,
+                meta.user_agent.as_deref(),
+                SessionAudience::CustomerWeb,
+                AuthLevel::Password,
+            )
             .await?;
 
         audit::append(
@@ -268,7 +274,7 @@ impl IamAccounts {
             actor,
             token,
             display_name,
-            cookie_max_age: inner.settings.session_absolute_ttl,
+            cookie_max_age: inner.settings.session_ttls(SessionAudience::CustomerWeb).1,
         })
     }
 
@@ -331,7 +337,7 @@ impl IamAccounts {
                 "#,
             )
             .bind(session_id)
-            .bind(inner.settings.session_idle_ttl.as_secs_f64())
+            .bind(inner.settings.session_ttls(audience).0.as_secs_f64())
             .execute(&inner.pool)
             .await?;
         }
@@ -589,7 +595,13 @@ impl IamAccounts {
         .await?;
 
         let (new_actor, token) = self
-            .insert_session(&mut transaction, actor.user_id, meta.user_agent.as_deref())
+            .insert_session(
+                &mut transaction,
+                actor.user_id,
+                meta.user_agent.as_deref(),
+                actor.audience,
+                actor.auth_level,
+            )
             .await?;
 
         self.queue_email(
@@ -613,11 +625,13 @@ impl IamAccounts {
 
         transaction.commit().await?;
 
+        let cookie_max_age = inner.settings.session_ttls(new_actor.audience).1;
+
         Ok(SignedIn {
             actor: new_actor,
             token,
             display_name,
-            cookie_max_age: inner.settings.session_absolute_ttl,
+            cookie_max_age,
         })
     }
 
@@ -671,19 +685,19 @@ impl IamAccounts {
         Ok((email, display_name))
     }
 
-    /// Creates a customer web session in the caller's transaction.
-    async fn insert_session(
+    /// Creates a web session in the caller's transaction.
+    pub(super) async fn insert_session(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         user_id: UserId,
         user_agent: Option<&str>,
+        audience: SessionAudience,
+        auth_level: AuthLevel,
     ) -> Result<(ActorContext, SecretToken), AccountError> {
-        let settings = &self.inner.settings;
+        let (idle_ttl, absolute_ttl) = self.inner.settings.session_ttls(audience);
         let session_id = SessionId::generate();
         let token = SecretToken::generate()?;
         let digest = token.digest();
-        let audience = SessionAudience::CustomerWeb;
-        let auth_level = AuthLevel::Password;
 
         let user_agent = user_agent
             .map(|value| value.chars().take(MAX_USER_AGENT_CHARS).collect::<String>())
@@ -722,8 +736,8 @@ impl IamAccounts {
         .bind(&digest[..])
         .bind(audience.as_str())
         .bind(auth_level.as_str())
-        .bind(settings.session_idle_ttl.as_secs_f64())
-        .bind(settings.session_absolute_ttl.as_secs_f64())
+        .bind(idle_ttl.as_secs_f64())
+        .bind(absolute_ttl.as_secs_f64())
         .bind(user_agent)
         .fetch_one(&mut **transaction)
         .await?;
@@ -822,7 +836,7 @@ pub(super) fn password_changed_email(
 }
 
 /// Revokes the session of a secret digest, whoever owns it.
-async fn revoke_by_digest(
+pub(super) async fn revoke_by_digest(
     transaction: &mut Transaction<'_, Postgres>,
     digest: &[u8; 32],
     reason: RevocationReason,

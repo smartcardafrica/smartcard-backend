@@ -1,14 +1,18 @@
 //! CSRF protection for cookie-authenticated browser requests.
 //!
 //! Every unsafe request (POST, PUT, PATCH, DELETE) must:
-//! 1. come from the web application origin (`Origin` header, exact match);
-//! 2. carry an `X-CSRF-Token` header signed for the session cookie, or
-//!    for the pre-session cookie when no session exists yet.
+//! 1. come from the web application origin of its zone (`Origin`
+//!    header, exact match);
+//! 2. carry an `X-CSRF-Token` header signed for the session cookie of
+//!    that zone, or for its pre-session cookie when no session exists.
+//!
+//! Two zones exist: the customer application and the administration
+//! application. They use different origins, cookies and binding kinds:
+//! a token or a page of one zone is never accepted by the other.
 //!
 //! A cross-site page can make the browser send cookies, but it can
-//! neither read the token from `GET /auth/csrf` (same-origin policy) nor
-//! forge one without the server key. `SameSite=Lax` is an additional,
-//! not a sufficient, defense.
+//! neither read the token (same-origin policy) nor forge one without the
+//! server key. `SameSite=Lax` is an additional, not a sufficient, defense.
 
 use axum::{
     extract::{Request, State},
@@ -21,23 +25,71 @@ use smartcard_infrastructure::crypto::{CsrfBinding, SecretToken};
 
 use crate::{
     context::AppContext,
-    cookies::{self, PRESESSION_COOKIE, SESSION_COOKIE},
+    cookies::{
+        self, ADMIN_PRESESSION_COOKIE, ADMIN_SESSION_COOKIE, PRESESSION_COOKIE, SESSION_COOKIE,
+    },
     error::AppError,
 };
 
 /// Header carrying the CSRF token.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
-/// Rejects unsafe requests without a trusted origin and a valid token.
+/// Cookies and binding kinds of one browser application.
+#[derive(Debug, Clone, Copy)]
+pub struct Zone {
+    pub session_cookie: &'static str,
+    pub presession_cookie: &'static str,
+    pub session_binding: CsrfBinding,
+    pub presession_binding: CsrfBinding,
+}
+
+/// The customer application (`WEB_PUBLIC_BASE_URL`).
+pub const CUSTOMER_ZONE: Zone = Zone {
+    session_cookie: SESSION_COOKIE,
+    presession_cookie: PRESESSION_COOKIE,
+    session_binding: CsrfBinding::Session,
+    presession_binding: CsrfBinding::PreSession,
+};
+
+/// The administration application (`ADMIN_WEB_PUBLIC_BASE_URL`).
+pub const ADMIN_ZONE: Zone = Zone {
+    session_cookie: ADMIN_SESSION_COOKIE,
+    presession_cookie: ADMIN_PRESESSION_COOKIE,
+    session_binding: CsrfBinding::StaffSession,
+    presession_binding: CsrfBinding::StaffPreSession,
+};
+
+/// Protects the customer routes.
 pub async fn protect(State(context): State<AppContext>, request: Request, next: Next) -> Response {
+    let origin = context.config().iam.web_origin();
+
+    check(&context, CUSTOMER_ZONE, &origin, request, next).await
+}
+
+/// Protects the administration routes.
+pub async fn protect_admin(
+    State(context): State<AppContext>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let origin = context.config().iam.admin_web_origin();
+
+    check(&context, ADMIN_ZONE, &origin, request, next).await
+}
+
+async fn check(
+    context: &AppContext,
+    zone: Zone,
+    origin: &str,
+    request: Request,
+    next: Next,
+) -> Response {
     if is_safe(request.method()) {
         return next.run(request).await;
     }
 
-    let config = context.config();
-
-    if !origin_is_trusted(request.headers(), &config.iam.web_origin())
-        || !token_is_valid(request.headers(), &context)
+    if !origin_is_trusted(request.headers(), origin)
+        || !token_is_valid(request.headers(), context, zone)
     {
         tracing::warn!(
             operation = "iam.csrf",
@@ -65,7 +117,7 @@ fn origin_is_trusted(headers: &HeaderMap, web_origin: &str) -> bool {
         .is_some_and(|origin| origin == web_origin)
 }
 
-fn token_is_valid(headers: &HeaderMap, context: &AppContext) -> bool {
+fn token_is_valid(headers: &HeaderMap, context: &AppContext, zone: Zone) -> bool {
     let Some(token) = headers
         .get(CSRF_HEADER)
         .and_then(|value| value.to_str().ok())
@@ -76,8 +128,8 @@ fn token_is_valid(headers: &HeaderMap, context: &AppContext) -> bool {
     let key = &context.config().crypto.csrf_key;
 
     [
-        (SESSION_COOKIE, CsrfBinding::Session),
-        (PRESESSION_COOKIE, CsrfBinding::PreSession),
+        (zone.session_cookie, zone.session_binding),
+        (zone.presession_cookie, zone.presession_binding),
     ]
     .into_iter()
     .any(|(cookie, kind)| {
@@ -124,5 +176,19 @@ mod tests {
                 "{origin}"
             );
         }
+    }
+
+    #[test]
+    fn zones_never_share_cookies_or_bindings() {
+        assert_ne!(CUSTOMER_ZONE.session_cookie, ADMIN_ZONE.session_cookie);
+        assert_ne!(
+            CUSTOMER_ZONE.presession_cookie,
+            ADMIN_ZONE.presession_cookie
+        );
+        assert_ne!(CUSTOMER_ZONE.session_binding, ADMIN_ZONE.session_binding);
+        assert_ne!(
+            CUSTOMER_ZONE.presession_binding,
+            ADMIN_ZONE.presession_binding
+        );
     }
 }

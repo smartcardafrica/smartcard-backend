@@ -52,6 +52,33 @@ pub const AUDIT_PASSWORD_RESET_COMPLETED: &str = "iam.password_reset.completed";
 /// A password was changed by its authenticated owner.
 pub const AUDIT_PASSWORD_CHANGED: &str = "iam.password.changed";
 
+/// Audit resource type for MFA factors.
+pub const AUDIT_RESOURCE_MFA_CREDENTIAL: &str = "iam.mfa_credential";
+
+/// A staff account was created by an operator (CLI).
+pub const AUDIT_STAFF_CREATED: &str = "iam.staff.created";
+
+/// A staff enrollment link was issued or reissued.
+pub const AUDIT_STAFF_ENROLLMENT_ISSUED: &str = "iam.staff.enrollment_issued";
+
+/// A staff member chose a password and confirmed a TOTP factor.
+pub const AUDIT_STAFF_ENROLLED: &str = "iam.staff.enrolled";
+
+/// A staff password was verified and an MFA challenge issued.
+pub const AUDIT_MFA_CHALLENGE_ISSUED: &str = "iam.mfa.challenge_issued";
+
+/// A second-factor verification failed.
+pub const AUDIT_MFA_FAILED: &str = "iam.mfa.failed";
+
+/// A recovery code was consumed instead of a TOTP code.
+pub const AUDIT_RECOVERY_CODE_USED: &str = "iam.mfa.recovery_code_used";
+
+/// The recovery codes of an account were replaced.
+pub const AUDIT_RECOVERY_CODES_ROTATED: &str = "iam.mfa.recovery_codes_rotated";
+
+/// A staff session proved a fresh second factor.
+pub const AUDIT_REAUTHENTICATED: &str = "iam.session.reauthenticated";
+
 /// Transactional email templates rendered by the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

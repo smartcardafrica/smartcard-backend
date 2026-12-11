@@ -47,6 +47,7 @@ impl AppContext {
             pool.clone(),
             hasher,
             config.crypto.envelope_keyring.clone(),
+            config.crypto.envelope_keyring.clone(),
             config.crypto.lookup_key.clone(),
             config.iam.account_settings(),
         );

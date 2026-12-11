@@ -104,7 +104,7 @@ impl App {
 }
 
 /// Loads a local dotenv file when present.
-fn load_dotenv() -> Result<()> {
+pub fn load_dotenv() -> Result<()> {
     match dotenvy::dotenv() {
         Ok(_) => Ok(()),
 

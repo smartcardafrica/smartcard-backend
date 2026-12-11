@@ -12,7 +12,10 @@ use smartcard_application::{
     outbox::OutboxEvent,
 };
 use smartcard_domain::{
-    iam::{ChallengePurpose, DisplayName, EmailAddress, Password, PasswordPolicyError, UserStatus},
+    iam::{
+        ChallengePurpose, DisplayName, EmailAddress, Password, PasswordPolicyError,
+        SessionAudience, UserStatus,
+    },
     identifiers::{AuthChallengeId, EmailEnvelopeId, EventId, UserId},
 };
 use sqlx::{PgPool, Postgres, Transaction};
@@ -60,6 +63,25 @@ pub struct AccountSettings {
 
     /// Failed current-password confirmations per account.
     pub reauth_limit: RateLimitPolicy,
+
+    /// Public origin of the administration application (staff links).
+    pub admin_web_public_base_url: String,
+
+    /// Staff web sessions: short lifetimes, no "remember me".
+    pub staff_session_idle_ttl: Duration,
+    pub staff_session_absolute_ttl: Duration,
+
+    /// Validity of a staff enrollment link.
+    pub staff_enrollment_ttl: Duration,
+
+    /// Validity of the second sign-in step after the password.
+    pub mfa_challenge_ttl: Duration,
+
+    /// Failed second-factor verifications per account.
+    pub mfa_limit: RateLimitPolicy,
+
+    /// Maximum age of the last authentication for sensitive actions.
+    pub reauth_max_age: Duration,
 }
 
 impl AccountSettings {
@@ -98,6 +120,27 @@ impl AccountSettings {
                 max_hits: 5,
                 window: 15 * MINUTE,
             },
+
+            admin_web_public_base_url: "http://localhost:3001".to_owned(),
+            staff_session_idle_ttl: 15 * MINUTE,
+            staff_session_absolute_ttl: 8 * HOUR,
+            staff_enrollment_ttl: 24 * HOUR,
+            mfa_challenge_ttl: 5 * MINUTE,
+            mfa_limit: RateLimitPolicy {
+                max_hits: 5,
+                window: 5 * MINUTE,
+            },
+            reauth_max_age: 5 * MINUTE,
+        }
+    }
+
+    /// Inactivity and absolute lifetimes of a session audience.
+    pub(super) fn session_ttls(&self, audience: SessionAudience) -> (Duration, Duration) {
+        match audience {
+            SessionAudience::CustomerWeb => (self.session_idle_ttl, self.session_absolute_ttl),
+            SessionAudience::StaffWeb => {
+                (self.staff_session_idle_ttl, self.staff_session_absolute_ttl)
+            }
         }
     }
 
@@ -137,6 +180,18 @@ pub enum AccountError {
     #[error("the new password does not satisfy the policy")]
     WeakPassword(PasswordPolicyError),
 
+    #[error("the second-factor code is invalid")]
+    InvalidMfaCode,
+
+    #[error("a recent authentication is required")]
+    ReauthenticationRequired,
+
+    #[error("the email address is already used by an account")]
+    EmailAlreadyUsed,
+
+    #[error("the roles are unknown or not assignable to staff")]
+    InvalidRoles,
+
     #[error("rate limit exceeded")]
     RateLimited { retry_after: Duration },
 
@@ -169,6 +224,7 @@ pub(super) struct IamAccountsInner {
     pub(super) envelope_keyring: EnvelopeKeyring,
     pub(super) lookup_key: LookupKey,
     pub(super) settings: AccountSettings,
+    pub(super) mfa_keyring: EnvelopeKeyring,
 }
 
 pub(super) type ExistingUserRow = (Uuid, String, Option<String>);
@@ -178,6 +234,7 @@ impl IamAccounts {
         pool: PgPool,
         hasher: Argon2idHasher,
         envelope_keyring: EnvelopeKeyring,
+        mfa_keyring: EnvelopeKeyring,
         lookup_key: LookupKey,
         settings: AccountSettings,
     ) -> Self {
@@ -186,6 +243,7 @@ impl IamAccounts {
                 pool,
                 hasher,
                 envelope_keyring,
+                mfa_keyring,
                 lookup_key,
                 settings,
             }),
@@ -286,7 +344,7 @@ impl IamAccounts {
         request_id: &str,
     ) -> Result<(), AccountError> {
         let Some((id, status, display_name)) =
-            lock_user_by_email(transaction, &command.email).await?
+            lock_customer_by_email(transaction, &command.email).await?
         else {
             // The conflicting row disappeared concurrently: nothing to do.
             return Ok(());
@@ -445,7 +503,8 @@ impl IamAccounts {
 
         let mut transaction = self.inner.pool.begin().await?;
 
-        let Some((id, status, display_name)) = lock_user_by_email(&mut transaction, email).await?
+        let Some((id, status, display_name)) =
+            lock_customer_by_email(&mut transaction, email).await?
         else {
             transaction.commit().await?;
             return Ok(());
@@ -631,7 +690,12 @@ pub(super) async fn issue_challenge(
     Ok(token)
 }
 
-pub(super) async fn lock_user_by_email(
+/// Locks a customer account by email.
+///
+/// Staff accounts are invisible to customer flows (registration,
+/// verification resend, password reset): they behave like unknown
+/// addresses.
+pub(super) async fn lock_customer_by_email(
     transaction: &mut Transaction<'_, Postgres>,
     email: &EmailAddress,
 ) -> Result<Option<ExistingUserRow>, sqlx::Error> {
@@ -640,6 +704,7 @@ pub(super) async fn lock_user_by_email(
         SELECT id, status, display_name
         FROM iam.users
         WHERE email_normalized = $1
+            AND account_type = 'CUSTOMER'
         FOR UPDATE
         "#,
     )

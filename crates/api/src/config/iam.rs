@@ -42,13 +42,35 @@ pub struct IamConfig {
     pub password_reset_requests: u32,
     pub reauth_failures: u32,
 
+    /// Public origin of the administration application (staff links,
+    /// `Origin` and CSRF checks of the `/admin` routes).
+    pub admin_web_public_base_url: Url,
+
+    /// Staff session inactivity and absolute lifetimes.
+    pub staff_session_idle_ttl: Duration,
+    pub staff_session_absolute_ttl: Duration,
+
+    pub staff_enrollment_ttl: Duration,
+
+    /// Failed second-factor verifications allowed per `MFA_WINDOW`.
+    pub mfa_failures: u32,
+
     pub password_hashing: PasswordHashingConfig,
 }
+
+/// Validity of the second sign-in step (password already verified).
+const MFA_CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Window of the second-factor failure limit.
+const MFA_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// Maximum age of the last authentication for sensitive staff actions.
+const REAUTH_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 
 impl IamConfig {
     pub fn from_env() -> Result<Self> {
         let base_url = read_env("WEB_PUBLIC_BASE_URL", "http://localhost:3000")?;
-
+        let admin_url = read_env("ADMIN_WEB_PUBLIC_BASE_URL", "http://localhost:3001")?;
         Ok(Self {
             web_public_base_url: Url::parse(&base_url)
                 .map_err(|_| anyhow!("Invalid WEB_PUBLIC_BASE_URL"))?,
@@ -73,6 +95,16 @@ impl IamConfig {
             login_failures_per_account: parse_env("IAM_LOGIN_FAILURES_PER_ACCOUNT", "20")?,
             password_reset_requests: parse_env("IAM_PASSWORD_RESET_REQUESTS", "3")?,
             reauth_failures: parse_env("IAM_REAUTH_FAILURES", "5")?,
+
+            admin_web_public_base_url: Url::parse(&admin_url)
+                .map_err(|_| anyhow!("Invalid ADMIN_WEB_PUBLIC_BASE_URL"))?,
+
+            staff_session_idle_ttl: MINUTE
+                * parse_env::<u32>("IAM_STAFF_SESSION_IDLE_TTL_MINUTES", "15")?,
+            staff_session_absolute_ttl: HOUR
+                * parse_env::<u32>("IAM_STAFF_SESSION_ABSOLUTE_TTL_HOURS", "8")?,
+            staff_enrollment_ttl: HOUR * parse_env::<u32>("IAM_STAFF_ENROLLMENT_TTL_HOURS", "24")?,
+            mfa_failures: parse_env("IAM_MFA_FAILURES", "5")?,
 
             password_hashing: PasswordHashingConfig {
                 memory_kib: parse_env("ARGON2_MEMORY_KIB", "19456")?,
@@ -101,6 +133,12 @@ impl IamConfig {
             login_failures_per_account: 20,
             password_reset_requests: 3,
             reauth_failures: 5,
+            admin_web_public_base_url: Url::parse("http://localhost:3001")
+                .expect("Static testing URL must be valid"),
+            staff_session_idle_ttl: 15 * MINUTE,
+            staff_session_absolute_ttl: 8 * HOUR,
+            staff_enrollment_ttl: 24 * HOUR,
+            mfa_failures: 5,
             password_hashing: PasswordHashingConfig::owasp_minimum(),
         }
     }
@@ -110,8 +148,52 @@ impl IamConfig {
         self.web_public_base_url.origin().ascii_serialization()
     }
 
+    /// Exact origin of the administration application.
+    pub fn admin_web_origin(&self) -> String {
+        self.admin_web_public_base_url
+            .origin()
+            .ascii_serialization()
+    }
+
     pub fn validate(&self, environment: Environment) -> Result<()> {
-        validate_base_url(&self.web_public_base_url, environment)?;
+        validate_base_url(
+            "WEB_PUBLIC_BASE_URL",
+            &self.web_public_base_url,
+            environment,
+        )?;
+
+        validate_base_url(
+            "ADMIN_WEB_PUBLIC_BASE_URL",
+            &self.admin_web_public_base_url,
+            environment,
+        )?;
+
+        // Separate origins: a customer page can never send an accepted
+        // request to the administration routes, and the reverse.
+        ensure!(
+            self.admin_web_origin() != self.web_origin(),
+            "ADMIN_WEB_PUBLIC_BASE_URL must use another origin than WEB_PUBLIC_BASE_URL"
+        );
+
+        ensure!(
+            (5 * MINUTE..=HOUR).contains(&self.staff_session_idle_ttl),
+            "IAM_STAFF_SESSION_IDLE_TTL_MINUTES must be between 5 and 60"
+        );
+
+        ensure!(
+            (HOUR..=12 * HOUR).contains(&self.staff_session_absolute_ttl),
+            "IAM_STAFF_SESSION_ABSOLUTE_TTL_HOURS must be between 1 and 12"
+        );
+
+        ensure!(
+            (HOUR..=72 * HOUR).contains(&self.staff_enrollment_ttl),
+            "IAM_STAFF_ENROLLMENT_TTL_HOURS must be between 1 and 72"
+        );
+
+        ensure!(
+            (1..=20).contains(&self.mfa_failures),
+            "IAM_MFA_FAILURES must be between 1 and 20"
+        );
 
         ensure!(
             (HOUR..=72 * HOUR).contains(&self.email_verification_ttl),
@@ -214,6 +296,20 @@ impl IamConfig {
             login_account_limit: self.abuse_policy(self.login_failures_per_account),
             password_reset_limit: self.abuse_policy(self.password_reset_requests),
             reauth_limit: self.abuse_policy(self.reauth_failures),
+            admin_web_public_base_url: self
+                .admin_web_public_base_url
+                .as_str()
+                .trim_end_matches('/')
+                .to_owned(),
+            staff_session_idle_ttl: self.staff_session_idle_ttl,
+            staff_session_absolute_ttl: self.staff_session_absolute_ttl,
+            staff_enrollment_ttl: self.staff_enrollment_ttl,
+            mfa_challenge_ttl: MFA_CHALLENGE_TTL,
+            mfa_limit: RateLimitPolicy {
+                max_hits: self.mfa_failures,
+                window: MFA_WINDOW,
+            },
+            reauth_max_age: REAUTH_MAX_AGE,
         }
     }
 
@@ -226,26 +322,26 @@ impl IamConfig {
 }
 
 /// Accepts an origin with an optional path prefix, nothing else.
-fn validate_base_url(url: &Url, environment: Environment) -> Result<()> {
+fn validate_base_url(name: &str, url: &Url, environment: Environment) -> Result<()> {
     ensure!(
         matches!(url.scheme(), "http" | "https"),
-        "WEB_PUBLIC_BASE_URL must use HTTP or HTTPS"
+        "{name} must use HTTP or HTTPS"
     );
 
     ensure!(
-        url.host_str().is_some()
+        url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
-        "WEB_PUBLIC_BASE_URL must not contain credentials, queries or fragments"
+        "{name} must not contain credentials, queries or fragments"
     );
 
     let public_environment = environment.is_production() || environment.is_staging();
 
     ensure!(
         !public_environment || url.scheme() == "https",
-        "Public environments require an HTTPS WEB_PUBLIC_BASE_URL"
+        "Public environments require an HTTPS {name}"
     );
 
     Ok(())
@@ -272,10 +368,38 @@ mod tests {
 
         let config = IamConfig {
             web_public_base_url: Url::parse("https://smartcard.example").unwrap(),
+            admin_web_public_base_url: Url::parse("https://admin.smartcard.example").unwrap(),
             ..IamConfig::for_testing()
         };
 
         assert!(config.validate(Environment::Production).is_ok());
+
+        let config = IamConfig {
+            admin_web_public_base_url: Url::parse("http://admin.smartcard.example").unwrap(),
+            ..config
+        };
+
+        assert!(config.validate(Environment::Production).is_err());
+    }
+
+    #[test]
+    fn admin_origin_must_differ_from_customer_origin() {
+        let config = IamConfig {
+            admin_web_public_base_url: Url::parse("http://localhost:3000/admin").unwrap(),
+            ..IamConfig::for_testing()
+        };
+
+        assert!(config.validate(Environment::Testing).is_err());
+    }
+
+    #[test]
+    fn staff_settings_use_short_sessions() {
+        let settings = IamConfig::for_testing().account_settings();
+
+        assert_eq!(settings.staff_session_idle_ttl, 15 * MINUTE);
+        assert_eq!(settings.staff_session_absolute_ttl, 8 * HOUR);
+        assert_eq!(settings.admin_web_public_base_url, "http://localhost:3001");
+        assert_eq!(settings.mfa_limit.max_hits, 5);
     }
 
     #[test]

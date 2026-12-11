@@ -14,4 +14,4 @@ pub use display_name::{DisplayName, DisplayNameError};
 pub use email::{EmailAddress, EmailAddressError};
 pub use password::{Password, PasswordPolicyError};
 pub use session::{AuthLevel, RevocationReason, SessionAudience};
-pub use user::UserStatus;
+pub use user::{AccountType, UserStatus};

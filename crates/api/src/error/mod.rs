@@ -151,6 +151,25 @@ impl AppError {
             "The current password is incorrect",
         )
     }
+
+    /// Wrong or already used TOTP or recovery code.
+    pub fn invalid_mfa_code() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_MFA_CODE",
+            "The verification code is incorrect",
+        )
+    }
+
+    /// The action needs a second factor proven within the last minutes.
+    pub fn recent_authentication_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "REAUTH_REQUIRED",
+            "A recent authentication is required",
+        )
+    }
+
     /// Anti-abuse limit reached. Callers add a `Retry-After` header.
     pub fn rate_limited() -> Self {
         Self::new(
@@ -478,6 +497,16 @@ mod tests {
             ),
             (
                 AppError::reauth_required(),
+                StatusCode::FORBIDDEN,
+                "REAUTH_REQUIRED",
+            ),
+            (
+                AppError::invalid_mfa_code(),
+                StatusCode::UNAUTHORIZED,
+                "INVALID_MFA_CODE",
+            ),
+            (
+                AppError::recent_authentication_required(),
                 StatusCode::FORBIDDEN,
                 "REAUTH_REQUIRED",
             ),

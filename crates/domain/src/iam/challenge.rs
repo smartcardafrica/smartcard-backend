@@ -5,6 +5,11 @@
 pub enum ChallengePurpose {
     EmailVerification,
     PasswordReset,
+    /// Link given to a new staff member to choose a password and TOTP.
+    StaffEnrollment,
+
+    /// Second step of a staff sign-in, after the password.
+    MfaLogin,
 }
 
 impl ChallengePurpose {
@@ -12,6 +17,8 @@ impl ChallengePurpose {
         match self {
             Self::EmailVerification => "EMAIL_VERIFICATION",
             Self::PasswordReset => "PASSWORD_RESET",
+            Self::StaffEnrollment => "STAFF_ENROLLMENT",
+            Self::MfaLogin => "MFA_LOGIN",
         }
     }
 }
@@ -27,5 +34,10 @@ mod tests {
             "EMAIL_VERIFICATION"
         );
         assert_eq!(ChallengePurpose::PasswordReset.as_str(), "PASSWORD_RESET");
+        assert_eq!(
+            ChallengePurpose::StaffEnrollment.as_str(),
+            "STAFF_ENROLLMENT"
+        );
+        assert_eq!(ChallengePurpose::MfaLogin.as_str(), "MFA_LOGIN");
     }
 }

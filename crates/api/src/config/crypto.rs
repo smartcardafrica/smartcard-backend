@@ -1,6 +1,8 @@
 use anyhow::{Result, bail, ensure};
 
-use smartcard_infrastructure::crypto::{CsrfKey, EnvelopeKeyring, LookupKey};
+use smartcard_infrastructure::crypto::{
+    CsrfKey, EnvelopeKeyring, LookupKey, MFA_SECRET_AAD_CONTEXT, SymmetricKey,
+};
 
 use super::settings::read_env;
 
@@ -18,6 +20,9 @@ pub struct CryptoConfig {
 
     /// Signs CSRF tokens bound to sessions and pre-sessions.
     pub csrf_key: CsrfKey,
+
+    /// Encrypts TOTP secrets. API only: the worker never receives it.
+    pub mfa_keyring: EnvelopeKeyring,
 }
 
 impl CryptoConfig {
@@ -26,11 +31,15 @@ impl CryptoConfig {
         let active_key_id = required("CRYPTO_ENVELOPE_ACTIVE_KEY_ID")?;
         let lookup_key = required("CRYPTO_LOOKUP_KEY")?;
         let csrf_key = required("CRYPTO_CSRF_KEY")?;
+        let mfa_keyring = required("CRYPTO_MFA_KEYS")?;
+        let mfa_active_key_id = required("CRYPTO_MFA_ACTIVE_KEY_ID")?;
 
         Ok(Self {
             envelope_keyring: EnvelopeKeyring::parse(&keyring, &active_key_id)?,
             lookup_key: LookupKey::parse(&lookup_key)?,
             csrf_key: CsrfKey::parse(&csrf_key)?,
+            mfa_keyring: EnvelopeKeyring::parse(&mfa_keyring, &mfa_active_key_id)?
+                .with_aad_context(MFA_SECRET_AAD_CONTEXT),
         })
     }
 
@@ -40,6 +49,15 @@ impl CryptoConfig {
             envelope_keyring: EnvelopeKeyring::for_testing(),
             lookup_key: LookupKey::for_testing(),
             csrf_key: CsrfKey::for_testing(),
+            mfa_keyring: EnvelopeKeyring::new(
+                vec![(
+                    "mfa-test-1".to_owned(),
+                    SymmetricKey::from_bytes([0x66; 32]),
+                )],
+                "mfa-test-1",
+            )
+            .expect("Static testing keyring must be valid")
+            .with_aad_context(MFA_SECRET_AAD_CONTEXT),
         }
     }
 
@@ -54,6 +72,12 @@ impl CryptoConfig {
             !self.envelope_keyring.contains_key(self.csrf_key.key())
                 && self.csrf_key.key() != self.lookup_key.key(),
             "CRYPTO_CSRF_KEY must differ from every other key"
+        );
+        ensure!(
+            !self.mfa_keyring.shares_key_with(&self.envelope_keyring)
+                && !self.mfa_keyring.contains_key(self.lookup_key.key())
+                && !self.mfa_keyring.contains_key(self.csrf_key.key()),
+            "CRYPTO_MFA_KEYS must differ from every other key"
         );
 
         Ok(())
@@ -72,7 +96,6 @@ fn required(key: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use smartcard_infrastructure::crypto::SymmetricKey;
 
     use super::*;
 
@@ -91,12 +114,20 @@ mod tests {
             .unwrap(),
             lookup_key: LookupKey::new(SymmetricKey::from_bytes([9; 32])),
             csrf_key: CsrfKey::for_testing(),
+            ..CryptoConfig::for_testing()
         };
 
         assert!(config.validate().is_err());
 
         let config = CryptoConfig {
             csrf_key: CsrfKey::new(LookupKey::for_testing().key().clone()),
+            ..CryptoConfig::for_testing()
+        };
+
+        assert!(config.validate().is_err());
+
+        let config = CryptoConfig {
+            mfa_keyring: EnvelopeKeyring::for_testing(),
             ..CryptoConfig::for_testing()
         };
 

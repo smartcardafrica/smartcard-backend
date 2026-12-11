@@ -84,6 +84,7 @@ impl Harness {
             api.clone(),
             Argon2idHasher::new(&PasswordHashingConfig::owasp_minimum()).unwrap(),
             config.crypto.envelope_keyring.clone(),
+            config.crypto.mfa_keyring.clone(),
             config.crypto.lookup_key.clone(),
             AccountSettings::for_testing(),
         );

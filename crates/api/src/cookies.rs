@@ -12,6 +12,15 @@ use axum::http::{HeaderMap, HeaderValue, header::COOKIE};
 /// Customer web session (LOT-04.2). Staff uses another cookie (LOT-04.3).
 pub const SESSION_COOKIE: &str = "__Host-sc_session";
 
+/// Staff session of the administration application (LOT-04.3).
+///
+/// Cookies are not isolated by port: in development, where both web
+/// applications run on `localhost`, distinct names keep them apart.
+pub const ADMIN_SESSION_COOKIE: &str = "__Host-sc_admin_session";
+
+/// Anonymous CSRF binding of the administration sign-in forms.
+pub const ADMIN_PRESESSION_COOKIE: &str = "__Host-sc_admin_presession";
+
 /// Anonymous CSRF binding for sign-in and registration forms.
 pub const PRESESSION_COOKIE: &str = "__Host-sc_presession";
 

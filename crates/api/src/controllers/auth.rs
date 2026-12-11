@@ -7,7 +7,7 @@ use axum::{
 
 use smartcard_domain::iam::{DisplayName, EmailAddress, Password};
 use smartcard_infrastructure::{
-    crypto::{CsrfBinding, SecretToken},
+    crypto::SecretToken,
     iam::{RegisterUser, SignedIn},
 };
 
@@ -19,6 +19,7 @@ use crate::{
         iam::{IamFailure, password_error},
     },
     extractors::{ApiJson, Meta, session::presented_session},
+    middlewares::csrf::{CUSTOMER_ZONE, Zone},
     models::auth::{
         AcceptedResponse, CsrfTokenResponse, LoginRequest, LoginResponse,
         PasswordResetConfirmRequest, PasswordResetRequest, RegisterRequest,
@@ -45,25 +46,36 @@ pub async fn csrf_handler(
     State(context): State<AppContext>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, IamFailure> {
-    let key = &context.config().crypto.csrf_key;
+    csrf_response(&context, &headers, CUSTOMER_ZONE)
+}
 
-    let (kind, binding, new_cookie) = match presented_session(&headers) {
-        Some(session) => (CsrfBinding::Session, session.digest(), None),
+/// Issues a CSRF token bound to the session cookie of a zone, or to its
+/// pre-session cookie (created when missing).
+pub(super) fn csrf_response(
+    context: &AppContext,
+    headers: &HeaderMap,
+    zone: Zone,
+) -> Result<impl IntoResponse + use<>, IamFailure> {
+    let key = &context.config().crypto.csrf_key;
+    let read = |name| cookies::read(headers, name).and_then(SecretToken::parse);
+
+    let (kind, binding, new_cookie) = match read(zone.session_cookie) {
+        Some(session) => (zone.session_binding, session.digest(), None),
 
         // Reuse a well-formed pre-session so several tabs share one binding.
-        None => match cookies::read(&headers, PRESESSION_COOKIE).and_then(SecretToken::parse) {
-            Some(presession) => (CsrfBinding::PreSession, presession.digest(), None),
+        None => match read(zone.presession_cookie) {
+            Some(presession) => (zone.presession_binding, presession.digest(), None),
 
             None => {
                 let presession = SecretToken::generate().map_err(|_| AppError::internal())?;
 
                 let cookie = cookies::set(
-                    PRESESSION_COOKIE,
+                    zone.presession_cookie,
                     presession.expose_secret(),
                     PRESESSION_MAX_AGE,
                 );
 
-                (CsrfBinding::PreSession, presession.digest(), Some(cookie))
+                (zone.presession_binding, presession.digest(), Some(cookie))
             }
         },
     };
@@ -395,8 +407,13 @@ fn parse_email(value: &str) -> Result<EmailAddress, AppError> {
 
 /// Builds the session cookie of a new session.
 pub(super) fn session_cookie(signed_in: &SignedIn) -> axum::http::HeaderValue {
+    zone_session_cookie(CUSTOMER_ZONE, signed_in)
+}
+
+/// Builds the session cookie of a new session in a zone.
+pub(super) fn zone_session_cookie(zone: Zone, signed_in: &SignedIn) -> axum::http::HeaderValue {
     cookies::set(
-        SESSION_COOKIE,
+        zone.session_cookie,
         signed_in.token.expose_secret(),
         signed_in.cookie_max_age,
     )
@@ -407,10 +424,19 @@ pub(super) fn session_csrf_token(
     context: &AppContext,
     signed_in: &SignedIn,
 ) -> Result<String, AppError> {
+    zone_session_csrf_token(context, CUSTOMER_ZONE, signed_in)
+}
+
+/// Issues a CSRF token bound to a new session of a zone.
+pub(super) fn zone_session_csrf_token(
+    context: &AppContext,
+    zone: Zone,
+    signed_in: &SignedIn,
+) -> Result<String, AppError> {
     context
         .config()
         .crypto
         .csrf_key
-        .issue(CsrfBinding::Session, signed_in.actor.token_digest())
+        .issue(zone.session_binding, signed_in.actor.token_digest())
         .map_err(|_| AppError::internal())
 }

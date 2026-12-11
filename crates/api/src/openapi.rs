@@ -21,6 +21,15 @@ use utoipa::OpenApi;
         crate::controllers::me::revoke_session_handler,
         crate::controllers::me::revoke_all_sessions_handler,
         crate::controllers::me::change_password_handler,
+        crate::controllers::admin::csrf_handler,
+        crate::controllers::admin::login_handler,
+        crate::controllers::admin::mfa_verify_handler,
+        crate::controllers::admin::logout_handler,
+        crate::controllers::admin::enrollment_start_handler,
+        crate::controllers::admin::enrollment_confirm_handler,
+        crate::controllers::admin::reauthenticate_handler,
+        crate::controllers::admin::me_handler,
+        crate::controllers::admin::rotate_recovery_codes_handler,
         crate::controllers::hello::hello_handler,
         crate::controllers::health::live_handler,
         crate::controllers::health::ready_handler
@@ -44,6 +53,14 @@ use utoipa::OpenApi;
             crate::models::me::SessionListResponse,
             crate::models::me::RevokeAllSessionsRequest,
             crate::models::me::ChangePasswordRequest,
+            crate::models::admin::MfaChallengeResponse,
+            crate::models::admin::MfaVerifyRequest,
+            crate::models::admin::EnrollmentStartRequest,
+            crate::models::admin::EnrollmentStartResponse,
+            crate::models::admin::EnrollmentConfirmRequest,
+            crate::models::admin::RecoveryCodesResponse,
+            crate::models::admin::ReauthenticateRequest,
+            crate::models::admin::StaffMeResponse,
             crate::error::ProblemDetails
         )
     ),
@@ -59,6 +76,17 @@ use utoipa::OpenApi;
             description = "Account and sessions of the signed-in customer \
                            (cookie __Host-sc_session)"
         ),
+        (
+            name = "admin-auth",
+            description = "Staff sign-in (password then TOTP or recovery code), enrollment \
+                           and reauthentication. Origin ADMIN_WEB_PUBLIC_BASE_URL and \
+                           X-CSRF-Token from GET /api/v1/admin/auth/csrf."
+        ),
+        (
+            name = "admin-me",
+            description = "Account of the signed-in staff member (cookie __Host-sc_admin_session)"
+        ),
+
         (
             name = "hello",
             description = "Greeting endpoints"

@@ -14,7 +14,7 @@ use smartcard_domain::{
 use uuid::Uuid;
 
 use super::{
-    accounts::{AccountError, IamAccounts, audit_event, issue_challenge, lock_user_by_email},
+    accounts::{AccountError, IamAccounts, audit_event, issue_challenge, lock_customer_by_email},
     sessions::{RequestMeta, password_changed_email, revoke_user_sessions},
 };
 use crate::{audit, crypto::SecretToken};
@@ -38,7 +38,8 @@ impl IamAccounts {
 
         let mut transaction = self.inner.pool.begin().await?;
 
-        let Some((id, status, display_name)) = lock_user_by_email(&mut transaction, email).await?
+        let Some((id, status, display_name)) =
+            lock_customer_by_email(&mut transaction, email).await?
         else {
             transaction.commit().await?;
             return Ok(());

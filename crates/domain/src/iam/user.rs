@@ -33,6 +33,33 @@ impl UserStatus {
     }
 }
 
+/// Customer and staff accounts are separate identities.
+///
+/// The type is fixed at creation. Staff accounts are created by the
+/// `smartcard-admin` CLI and always sign in with MFA.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountType {
+    Customer,
+    Staff,
+}
+
+impl AccountType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Customer => "CUSTOMER",
+            Self::Staff => "STAFF",
+        }
+    }
+
+    pub fn from_database(value: &str) -> Option<Self> {
+        match value {
+            "CUSTOMER" => Some(Self::Customer),
+            "STAFF" => Some(Self::Staff),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +80,14 @@ mod tests {
     #[test]
     fn rejects_unknown_values() {
         assert_eq!(UserStatus::from_database("active"), None);
+    }
+
+    #[test]
+    fn account_types_round_trip() {
+        for kind in [AccountType::Customer, AccountType::Staff] {
+            assert_eq!(AccountType::from_database(kind.as_str()), Some(kind));
+        }
+
+        assert_eq!(AccountType::from_database("ADMIN"), None);
     }
 }

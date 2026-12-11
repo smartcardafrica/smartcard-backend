@@ -12,7 +12,7 @@ use smartcard_domain::iam::PasswordPolicyError;
 use smartcard_infrastructure::{iam::AccountError, password::PasswordHashingError};
 
 use super::AppError;
-use crate::cookies::{self, SESSION_COOKIE};
+use crate::cookies::{self, ADMIN_SESSION_COOKIE, SESSION_COOKIE};
 
 /// Failure of an IAM endpoint.
 ///
@@ -23,7 +23,8 @@ use crate::cookies::{self, SESSION_COOKIE};
 pub struct IamFailure {
     error: AppError,
     retry_after_secs: Option<u64>,
-    clear_session: bool,
+    /// Session cookie to delete, if any.
+    clear_session: Option<&'static str>,
 }
 
 impl IamFailure {
@@ -31,7 +32,7 @@ impl IamFailure {
         Self {
             error: AppError::rate_limited(),
             retry_after_secs: Some(retry_after_secs.max(1)),
-            clear_session: false,
+            clear_session: None,
         }
     }
 
@@ -40,9 +41,24 @@ impl IamFailure {
         Self {
             error,
             retry_after_secs: None,
-            clear_session: true,
+            clear_session: Some(SESSION_COOKIE),
         }
     }
+
+    /// Same failure in the administration zone: a rejected session
+    /// clears the staff cookie instead of the customer one.
+    pub fn staff(mut self) -> Self {
+        if self.clear_session.is_some() {
+            self.clear_session = Some(ADMIN_SESSION_COOKIE);
+        }
+
+        self
+    }
+}
+
+/// Maps a use case failure of an administration endpoint.
+pub fn staff_failure(error: AccountError) -> IamFailure {
+    IamFailure::from(error).staff()
 }
 
 impl From<AppError> for IamFailure {
@@ -50,7 +66,7 @@ impl From<AppError> for IamFailure {
         Self {
             error,
             retry_after_secs: None,
-            clear_session: false,
+            clear_session: None,
         }
     }
 }
@@ -70,8 +86,8 @@ impl IntoResponse for IamFailure {
             headers.insert(RETRY_AFTER, HeaderValue::from(seconds));
         }
 
-        if self.clear_session {
-            headers.append(SET_COOKIE, cookies::clear(SESSION_COOKIE));
+        if let Some(cookie) = self.clear_session {
+            headers.append(SET_COOKIE, cookies::clear(cookie));
         }
 
         response
@@ -111,6 +127,15 @@ fn account_error(error: AccountError) -> IamFailure {
         AccountError::NotFound => AppError::not_found().into(),
 
         AccountError::WeakPassword(error) => password_error(error).into(),
+
+        AccountError::InvalidMfaCode => AppError::invalid_mfa_code().into(),
+
+        AccountError::ReauthenticationRequired => AppError::recent_authentication_required().into(),
+
+        // Operator (CLI) errors: never produced by HTTP handlers.
+        AccountError::EmailAlreadyUsed | AccountError::InvalidRoles => {
+            AppError::validation("The request cannot be processed").into()
+        }
 
         AccountError::RateLimited { retry_after } => {
             IamFailure::rate_limited(retry_after.as_secs())
@@ -180,5 +205,19 @@ mod tests {
         let response = IamFailure::from(AccountError::NotFound).into_response();
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn staff_failures_clear_the_staff_cookie() {
+        let response = staff_failure(AccountError::SessionInvalid).into_response();
+
+        let cookie = response.headers()[SET_COOKIE].to_str().unwrap();
+
+        assert!(cookie.starts_with("__Host-sc_admin_session=;"));
+
+        let response = staff_failure(AccountError::InvalidMfaCode).into_response();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key(SET_COOKIE));
     }
 }

@@ -8,6 +8,11 @@ publish.workspace = true
 name = "smartcard-backend"
 path = "src/bin/main.rs"
 
+
+[[bin]]
+name = "smartcard-admin"
+path = "src/bin/admin.rs"
+
 [lib]
 name = "smartcard_backend"
 path = "src/lib.rs"

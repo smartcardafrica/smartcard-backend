@@ -59,6 +59,16 @@ uuid_identifier!(
     SessionId
 );
 
+uuid_identifier!(
+    /// Identifier of an MFA factor (TOTP today, WebAuthn later).
+    MfaCredentialId
+);
+
+uuid_identifier!(
+    /// Identifier of a single-use MFA recovery code.
+    RecoveryCodeId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +107,7 @@ mod tests {
         assert_eq!(AuthChallengeId::generate().as_uuid().get_version_num(), 7);
         assert_eq!(EmailEnvelopeId::generate().as_uuid().get_version_num(), 7);
         assert_eq!(SessionId::generate().as_uuid().get_version_num(), 7);
+        assert_eq!(MfaCredentialId::generate().as_uuid().get_version_num(), 7);
+        assert_eq!(RecoveryCodeId::generate().as_uuid().get_version_num(), 7);
     }
 }

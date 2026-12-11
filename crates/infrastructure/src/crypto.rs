@@ -1,7 +1,8 @@
 //! Cryptographic building blocks for IAM.
 //!
 //! - one-time tokens: 256-bit CSPRNG values, stored only as SHA-256 digests;
-//! - email envelopes: XChaCha20-Poly1305 with key identifiers for rotation;
+//! - envelopes: XChaCha20-Poly1305 with key identifiers for rotation,
+//!   used for email envelopes and, with a dedicated keyring, MFA secrets;
 //! - lookup keys: HMAC-SHA-256 pseudonyms for anti-abuse counters.
 //! - CSRF keys: HMAC-SHA-256 tokens bound to a session or pre-session.
 
@@ -32,6 +33,9 @@ pub const ENVELOPE_NONCE_BYTES: usize = 24;
 const MAX_KEY_ID_LENGTH: usize = 32;
 const MAX_ENVELOPE_KEYS: usize = 8;
 const ENVELOPE_AAD_CONTEXT: &str = "smartcard/email-envelope/v1";
+
+/// Associated-data context of TOTP secrets (dedicated MFA keyring).
+pub const MFA_SECRET_AAD_CONTEXT: &str = "smartcard/mfa-secret/v1";
 
 const CSRF_CONTEXT: &str = "smartcard/csrf/v1";
 const CSRF_NONCE_BYTES: usize = 16;
@@ -160,6 +164,10 @@ pub struct SealedEnvelope {
 pub struct EnvelopeKeyring {
     keys: Vec<(String, SymmetricKey)>,
     active_key_id: String,
+
+    /// Domain separation: data sealed for one purpose never opens with
+    /// a keyring configured for another purpose.
+    aad_context: &'static str,
 }
 
 impl EnvelopeKeyring {
@@ -192,7 +200,13 @@ impl EnvelopeKeyring {
         Ok(Self {
             keys,
             active_key_id: active_key_id.to_owned(),
+            aad_context: ENVELOPE_AAD_CONTEXT,
         })
+    }
+    /// Returns the same keys bound to another associated-data context.
+    pub fn with_aad_context(mut self, aad_context: &'static str) -> Self {
+        self.aad_context = aad_context;
+        self
     }
 
     /// Parses `key-id:base64url-key` entries separated by commas.
@@ -230,6 +244,11 @@ impl EnvelopeKeyring {
         self.keys.iter().any(|(_, configured)| configured == key)
     }
 
+    /// Reports whether two keyrings have a key in common.
+    pub fn shares_key_with(&self, other: &Self) -> bool {
+        self.keys.iter().any(|(_, key)| other.contains_key(key))
+    }
+
     fn cipher(&self, key_id: &str) -> Result<XChaCha20Poly1305, CryptoError> {
         let (_, key) = self
             .keys
@@ -252,7 +271,7 @@ impl EnvelopeKeyring {
 
         // 192-bit random nonces make collisions negligible.
         let nonce = random_bytes::<ENVELOPE_NONCE_BYTES>()?;
-        let aad = envelope_aad(envelope_id, template, &key_id);
+        let aad = envelope_aad(self.aad_context, envelope_id, template, &key_id);
 
         let ciphertext = cipher
             .encrypt(
@@ -285,7 +304,7 @@ impl EnvelopeKeyring {
         let nonce: [u8; ENVELOPE_NONCE_BYTES] =
             nonce.try_into().map_err(|_| CryptoError::Decryption)?;
 
-        let aad = envelope_aad(envelope_id, template, key_id);
+        let aad = envelope_aad(self.aad_context, envelope_id, template, key_id);
 
         cipher
             .decrypt(
@@ -307,6 +326,7 @@ impl fmt::Debug for EnvelopeKeyring {
             .debug_struct("EnvelopeKeyring")
             .field("key_ids", &key_ids)
             .field("active_key_id", &self.active_key_id)
+            .field("aad_context", &self.aad_context)
             .finish()
     }
 }
@@ -362,6 +382,12 @@ pub enum CsrfBinding {
 
     /// Digest of the anonymous pre-session secret (login, registration).
     PreSession,
+
+    /// Digest of a staff session secret (administration application).
+    StaffSession,
+
+    /// Digest of a staff pre-session secret (staff sign-in, enrollment).
+    StaffPreSession,
 }
 
 impl CsrfBinding {
@@ -369,6 +395,8 @@ impl CsrfBinding {
         match self {
             Self::Session => "session",
             Self::PreSession => "pre-session",
+            Self::StaffSession => "staff-session",
+            Self::StaffPreSession => "staff-pre-session",
         }
     }
 }
@@ -463,8 +491,8 @@ fn validate_key_id(key_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn envelope_aad(envelope_id: Uuid, template: &str, key_id: &str) -> String {
-    format!("{ENVELOPE_AAD_CONTEXT}\u{0}{envelope_id}\u{0}{template}\u{0}{key_id}")
+fn envelope_aad(context: &str, envelope_id: Uuid, template: &str, key_id: &str) -> String {
+    format!("{context}\u{0}{envelope_id}\u{0}{template}\u{0}{key_id}")
 }
 
 #[cfg(test)]
@@ -558,6 +586,39 @@ mod tests {
             .unwrap();
 
         assert_eq!(plaintext, b"hello");
+    }
+
+    #[test]
+    fn envelopes_are_bound_to_their_context() {
+        let email = EnvelopeKeyring::for_testing();
+        let mfa = EnvelopeKeyring::for_testing().with_aad_context(MFA_SECRET_AAD_CONTEXT);
+        let id = Uuid::now_v7();
+
+        let sealed = mfa.seal(id, "TOTP", b"secret").unwrap();
+
+        assert!(
+            email
+                .open(
+                    id,
+                    "TOTP",
+                    &sealed.key_id,
+                    &sealed.nonce,
+                    &sealed.ciphertext
+                )
+                .is_err()
+        );
+
+        assert_eq!(
+            mfa.open(
+                id,
+                "TOTP",
+                &sealed.key_id,
+                &sealed.nonce,
+                &sealed.ciphertext
+            )
+            .unwrap(),
+            b"secret"
+        );
     }
 
     #[test]
@@ -708,6 +769,7 @@ mod tests {
 
         assert!(key.verify(&token, CsrfBinding::Session, &binding));
         assert!(!key.verify(&token, CsrfBinding::PreSession, &binding));
+        assert!(!key.verify(&token, CsrfBinding::StaffSession, &binding));
         assert!(!key.verify(&token, CsrfBinding::Session, &sha256(b"other")));
 
         let other_key = CsrfKey::new(SymmetricKey::from_bytes([0x55; 32]));

@@ -56,6 +56,15 @@ cargo run -p smartcard-worker
 | DELETE /api/v1/me/sessions/{id} | Revokes one session                  |
 | POST /api/v1/me/sessions/revoke-all | Revokes every session (password required) |
 | POST /api/v1/me/password/change | Changes the password (password required) |
+| GET /api/v1/admin/auth/csrf    | Issues a CSRF token of the administration application |
+| POST /api/v1/admin/auth/login  | Staff password step (returns an MFA challenge) |
+| POST /api/v1/admin/auth/mfa/verify | TOTP or recovery code, opens a staff session |
+| POST /api/v1/admin/auth/logout | Revokes the staff session (204)       |
+| POST /api/v1/admin/auth/enrollment/start | Issues a TOTP secret from an enrollment link |
+| POST /api/v1/admin/auth/enrollment/confirm | Sets password and TOTP, returns recovery codes |
+| POST /api/v1/admin/auth/reauthenticate | Fresh TOTP proof for sensitive actions |
+| GET /api/v1/admin/me           | Returns the signed-in staff member and roles |
+| POST /api/v1/admin/me/mfa/recovery-codes/rotate | Replaces the recovery codes (fresh proof) |
 
 The default application address is:
 
@@ -98,6 +107,11 @@ Every unsafe method (POST, PUT, PATCH, DELETE) under `/api/v1/auth` and
 `/api/v1/me` requires an `Origin` header equal to the origin of
 `WEB_PUBLIC_BASE_URL` and an `X-CSRF-Token` header obtained from
 `GET /api/v1/auth/csrf` or from the login response.
+Routes under `/api/v1/admin` use another origin
+(`ADMIN_WEB_PUBLIC_BASE_URL`), other cookies (`__Host-sc_admin_session`,
+`__Host-sc_admin_presession`) and their own CSRF token
+(`GET /api/v1/admin/auth/csrf`). Staff accounts are created with the
+`smartcard-admin` CLI (see `docs/commands.md`).
 
 Operational health endpoints remain outside the versioned API.
 

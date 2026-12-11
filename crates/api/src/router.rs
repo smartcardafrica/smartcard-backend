@@ -9,7 +9,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     context::AppContext,
-    controllers::{auth, health, hello, me},
+    controllers::{admin, auth, health, hello, me},
     middlewares::{csrf, request_id::with_request_ids, with_http_middleware},
     openapi::ApiDoc,
 };
@@ -19,6 +19,7 @@ fn api_v1_router(context: &AppContext) -> Router<AppContext> {
     Router::new()
         .route("/hello", get(hello::hello_handler))
         .merge(browser_router(context))
+        .merge(admin_browser_router(context))
 }
 
 /// Builds the endpoints used by browsers with cookies.
@@ -30,6 +31,37 @@ fn browser_router(context: &AppContext) -> Router<AppContext> {
         .merge(auth_router())
         .merge(me_router())
         .route_layer(from_fn_with_state(context.clone(), csrf::protect))
+}
+
+/// Builds the endpoints of the administration application.
+///
+/// Same protection as `browser_router`, with the administration origin,
+/// cookies and CSRF binding kinds. Administration modules (LOT-04.3b
+/// and later) must be merged here.
+fn admin_browser_router(context: &AppContext) -> Router<AppContext> {
+    Router::new()
+        .route("/admin/auth/csrf", get(admin::csrf_handler))
+        .route("/admin/auth/login", post(admin::login_handler))
+        .route("/admin/auth/mfa/verify", post(admin::mfa_verify_handler))
+        .route("/admin/auth/logout", post(admin::logout_handler))
+        .route(
+            "/admin/auth/enrollment/start",
+            post(admin::enrollment_start_handler),
+        )
+        .route(
+            "/admin/auth/enrollment/confirm",
+            post(admin::enrollment_confirm_handler),
+        )
+        .route(
+            "/admin/auth/reauthenticate",
+            post(admin::reauthenticate_handler),
+        )
+        .route("/admin/me", get(admin::me_handler))
+        .route(
+            "/admin/me/mfa/recovery-codes/rotate",
+            post(admin::rotate_recovery_codes_handler),
+        )
+        .route_layer(from_fn_with_state(context.clone(), csrf::protect_admin))
 }
 
 /// Builds public authentication endpoints.

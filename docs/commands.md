@@ -170,22 +170,25 @@ cargo install watchexec-cli --locked
 watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 ```
 
-## 10. Application keys
+## 7. Application keys
 
 The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
-`CRYPTO_ENVELOPE_ACTIVE_KEY_ID` and `CRYPTO_LOOKUP_KEY`.
+`CRYPTO_ENVELOPE_ACTIVE_KEY_ID`, `CRYPTO_LOOKUP_KEY`,
+`CRYPTO_CSRF_KEY`, `CRYPTO_MFA_KEYS` and `CRYPTO_MFA_ACTIVE_KEY_ID`.
 
-    ./scripts/generate-key.sh   # envelope key
-    ./scripts/generate-key.sh   # lookup key (must differ)
+```bash
+./scripts/generate-key.sh   # envelope key
+./scripts/generate-key.sh   # lookup key (must differ)
+./scripts/generate-key.sh   # CSRF key (must differ from both)
+./scripts/generate-key.sh   # MFA key (must differ from all)
+```
 
 Copy the envelope keyring to both `.env` and `.env.worker`.
-The lookup key belongs to the API only.
+The lookup, CSRF and MFA keys belong to the API only.
 
-Key rotation: add the new key first, make it active, keep the old
-entry until `IAM_EMAIL_ENVELOPE_TTL_MINUTES` has elapsed, then remove it.
-
-    CRYPTO_ENVELOPE_KEYS=dev-2:<new key>,dev-1:<old key>
-    CRYPTO_ENVELOPE_ACTIVE_KEY_ID=dev-2
+The MFA keyring encrypts long-lived TOTP secrets: never remove a key
+while factors encrypted with it remain active (re-encryption tooling
+comes with LOT-04.4).
 
 ## 11. Local email (Mailpit) and worker
 
@@ -264,7 +267,61 @@ session is opened: sign in again.
 After `POST /me/password/change` (204, new session cookie), fetch a
 new CSRF token with `GET $API/auth/csrf` and the new cookie.
 
-## 13. Common password list
+## 13. Staff accounts (smartcard-admin)
+
+Staff accounts are never created through public routes. The CLI runs
+with the API environment (`.env`, `smartcard_api` role):
+
+```bash
+cargo run -p smartcard-backend --bin smartcard-admin -- \
+    create-staff --email admin@smartcard.test --name "Kossi Admin" \
+    --role SECURITY_ADMIN
+
+# Lost device or password: revokes factor, recovery codes, sessions
+# and password, then prints a new link.
+cargo run -p smartcard-backend --bin smartcard-admin -- \
+    reissue-enrollment --email admin@smartcard.test
+```
+
+The command prints a one-time link `<ADMIN_WEB_PUBLIC_BASE_URL>/enroll#token=...`
+(24 h). Staff and customer accounts are separate: an address already
+used by a customer is refused.
+
+Manual flow with curl (administration origin and cookies):
+
+```bash
+API=http://127.0.0.1:8000/api/v1
+ADMIN=http://localhost:3001
+
+curl -si $API/admin/auth/csrf | tee /tmp/admin-csrf.txt
+PRE=$(grep -o '__Host-sc_admin_presession=[^;]*' /tmp/admin-csrf.txt)
+CSRF=$(grep -o '"csrf_token":"[^"]*' /tmp/admin-csrf.txt | cut -d'"' -f4)
+H=(-H "Origin: $ADMIN" -H "Cookie: $PRE" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json')
+
+# 1. Secret to add to an authenticator application (or scan the
+#    otpauth URI as a QR code)
+curl -s -X POST $API/admin/auth/enrollment/start "${H[@]}" -d '{"token":"<token>"}'
+
+# 2. Password + current 6-digit code -> 10 recovery codes (shown once)
+curl -s -X POST $API/admin/auth/enrollment/confirm "${H[@]}" \
+    -d '{"token":"<token>","password":"<15+ characters>","code":"123456"}'
+
+# 3. Sign in: password, then the next code (a code is accepted once)
+curl -s -X POST $API/admin/auth/login "${H[@]}" \
+    -d '{"email":"admin@smartcard.test","password":"<password>"}'
+curl -si -X POST $API/admin/auth/mfa/verify "${H[@]}" \
+    -d '{"challenge_id":"<challenge_id>","code":"654321"}' | tee /tmp/admin-login.txt
+SESSION=$(grep -o '__Host-sc_admin_session=[^;]*' /tmp/admin-login.txt)
+
+curl -s $API/admin/me -H "Cookie: $SESSION"
+```
+
+A recovery code replaces the TOTP code with
+`{"challenge_id":"...","recovery_code":"xxxx-xxxx-..."}`. Rotating the
+recovery codes requires a second factor proven within 5 minutes
+(`POST /admin/auth/reauthenticate` with `{"code":"..."}`).
+
+## 14. Common password list
 
 `crates/domain/data/common-passwords.txt` is generated, never edited:
 
@@ -273,17 +330,13 @@ new CSRF token with `GET $API/auth/csrf` and the new cookie.
 The script downloads a pinned SecLists file (MIT), verifies its
 checksum and keeps entries of 15 to 128 characters.
 
-## 14. Application keys
 
-The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
-`CRYPTO_ENVELOPE_ACTIVE_KEY_ID`, `CRYPTO_LOOKUP_KEY` and
-`CRYPTO_CSRF_KEY`.
-
-```bash
-./scripts/generate-key.sh   # envelope key
-./scripts/generate-key.sh   # lookup key (must differ)
-./scripts/generate-key.sh   # CSRF key (must differ from both)
-```
 
 Copy the envelope keyring to both `.env` and `.env.worker`.
 The lookup and CSRF keys belong to the API only.
+
+
+
+
+cargo run -p smartcard-backend --bin smartcard-admin -- \
+    create-staff --email admin@smartcard.test --name "Kossi Admin" --role SECURITY_ADMIN

@@ -206,6 +206,9 @@ const API_REQUIREMENTS: &[(&str, &str)] = &[
     ("iam.rate_limit_buckets", "INSERT"),
     ("iam.email_envelopes", "INSERT"),
     ("iam.sessions", "INSERT"),
+    ("iam.mfa_credentials", "INSERT"),
+    ("iam.mfa_recovery_codes", "INSERT"),
+    ("iam.user_roles", "INSERT"),
 ];
 
 /// Tables and privileges the worker needs: (relation, privilege).

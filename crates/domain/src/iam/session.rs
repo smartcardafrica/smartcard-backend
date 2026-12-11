@@ -60,6 +60,9 @@ pub enum RevocationReason {
     Rotated,
     PasswordChanged,
     PasswordReset,
+
+    /// Revoked by an operator (MFA reset, enrollment reissue).
+    AdminRevoked,
 }
 
 impl RevocationReason {
@@ -71,6 +74,7 @@ impl RevocationReason {
             Self::Rotated => "ROTATED",
             Self::PasswordChanged => "PASSWORD_CHANGED",
             Self::PasswordReset => "PASSWORD_RESET",
+            Self::AdminRevoked => "ADMIN_REVOKED",
         }
     }
 }

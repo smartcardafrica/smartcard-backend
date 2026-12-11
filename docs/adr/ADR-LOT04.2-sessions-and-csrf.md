@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed (LOT-04.2).
+Validated: 233 tests, Clippy, `test-database.sh` (three PostgreSQL
+suites) and manual curl flow (commit `89a7916`).
 
 ## Context
 

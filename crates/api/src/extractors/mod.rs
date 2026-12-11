@@ -6,4 +6,4 @@ pub mod session;
 pub use json::{ApiJson, Validate};
 pub use request_id::RequestId;
 pub use request_meta::Meta;
-pub use session::CurrentActor;
+pub use session::{CurrentActor, CurrentStaff};

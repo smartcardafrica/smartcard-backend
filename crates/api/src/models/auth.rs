@@ -15,7 +15,7 @@ use crate::{error::AppError, extractors::Validate};
 /// the real validation and normalization.
 const MAX_EMAIL_INPUT_BYTES: usize = MAX_EMAIL_LENGTH + 64;
 const MAX_DISPLAY_NAME_INPUT_BYTES: usize = MAX_DISPLAY_NAME_CHARS * 4 + 64;
-const MAX_TOKEN_INPUT_BYTES: usize = 128;
+pub(crate) const MAX_TOKEN_INPUT_BYTES: usize = 128;
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
