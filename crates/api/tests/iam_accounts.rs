@@ -87,7 +87,8 @@ impl Harness {
             config.crypto.mfa_keyring.clone(),
             config.crypto.lookup_key.clone(),
             AccountSettings::for_testing(),
-        );
+        )
+        .unwrap();
 
         let dispatcher = Dispatcher::new(
             worker.clone(),

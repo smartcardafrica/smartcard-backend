@@ -1,7 +1,6 @@
 //! Account registration and email verification use cases.
 
-use std::{sync::Arc, time::Duration};
-
+use anyhow::ensure;
 use smartcard_application::{
     audit::{ActorKind, AuditEvent, AuditOutcome},
     iam::{
@@ -19,6 +18,7 @@ use smartcard_domain::{
     identifiers::{AuthChallengeId, EmailEnvelopeId, EventId, UserId},
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 use super::{
@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     audit,
-    crypto::{CryptoError, EnvelopeKeyring, LookupKey, SecretToken},
+    crypto::{CryptoError, EnvelopeKeyring, LookupKey, MFA_SECRET_AAD_CONTEXT, SecretToken},
     outbox,
     password::{Argon2idHasher, PasswordHashingError},
 };
@@ -230,6 +230,11 @@ pub(super) struct IamAccountsInner {
 pub(super) type ExistingUserRow = (Uuid, String, Option<String>);
 
 impl IamAccounts {
+    /// Builds the IAM service.
+    ///
+    /// Refuses an MFA keyring that is not the dedicated one: TOTP secrets
+    /// encrypted with the email envelope keys would be readable with a
+    /// worker key and lost at the next envelope key rotation.
     pub fn new(
         pool: PgPool,
         hasher: Argon2idHasher,
@@ -237,8 +242,18 @@ impl IamAccounts {
         mfa_keyring: EnvelopeKeyring,
         lookup_key: LookupKey,
         settings: AccountSettings,
-    ) -> Self {
-        Self {
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            mfa_keyring.aad_context() == MFA_SECRET_AAD_CONTEXT,
+            "The MFA keyring must use the MFA secret context"
+        );
+
+        ensure!(
+            !mfa_keyring.shares_key_with(&envelope_keyring),
+            "The MFA keyring must not share keys with the envelope keyring"
+        );
+
+        Ok(Self {
             inner: Arc::new(IamAccountsInner {
                 pool,
                 hasher,
@@ -247,7 +262,7 @@ impl IamAccounts {
                 lookup_key,
                 settings,
             }),
-        }
+        })
     }
 
     /// Registers an account without revealing whether it already exists.
@@ -346,7 +361,8 @@ impl IamAccounts {
         let Some((id, status, display_name)) =
             lock_customer_by_email(transaction, &command.email).await?
         else {
-            // The conflicting row disappeared concurrently: nothing to do.
+            // Staff address (invisible to customer flows) or a row that
+            // disappeared concurrently: nothing to do, same response.
             return Ok(());
         };
 
@@ -753,5 +769,51 @@ pub(super) fn resource_audit_event(
         reason: None,
         request_id: request_id.to_owned(),
         changes_redacted: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::postgres::PgPoolOptions;
+
+    use super::*;
+    use crate::{crypto::SymmetricKey, password::PasswordHashingConfig};
+
+    fn build(mfa_keyring: EnvelopeKeyring) -> anyhow::Result<IamAccounts> {
+        // Never connects: the guard runs before any query.
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://smartcard_api@127.0.0.1/unused")
+            .unwrap();
+
+        IamAccounts::new(
+            pool,
+            Argon2idHasher::new(&PasswordHashingConfig::owasp_minimum()).unwrap(),
+            EnvelopeKeyring::for_testing(),
+            mfa_keyring,
+            LookupKey::for_testing(),
+            AccountSettings::for_testing(),
+        )
+    }
+
+    #[tokio::test]
+    async fn requires_the_dedicated_mfa_keyring() {
+        // The envelope keyring passed twice.
+        assert!(build(EnvelopeKeyring::for_testing()).is_err());
+
+        // Envelope keys relabelled with the MFA context.
+        assert!(
+            build(EnvelopeKeyring::for_testing().with_aad_context(MFA_SECRET_AAD_CONTEXT)).is_err()
+        );
+
+        let dedicated = EnvelopeKeyring::new(
+            vec![("mfa-1".to_owned(), SymmetricKey::from_bytes([0x66; 32]))],
+            "mfa-1",
+        )
+        .unwrap();
+
+        // Distinct keys without the MFA context.
+        assert!(build(dedicated.clone()).is_err());
+
+        assert!(build(dedicated.with_aad_context(MFA_SECRET_AAD_CONTEXT)).is_ok());
     }
 }

@@ -47,10 +47,10 @@ impl AppContext {
             pool.clone(),
             hasher,
             config.crypto.envelope_keyring.clone(),
-            config.crypto.envelope_keyring.clone(),
+            config.crypto.mfa_keyring.clone(),
             config.crypto.lookup_key.clone(),
             config.iam.account_settings(),
-        );
+        )?;
 
         Ok(Self {
             inner: Arc::new(AppContextInner {
@@ -162,5 +162,18 @@ mod tests {
         let context = AppContext::new(Config::for_testing());
 
         assert!(context.iam().is_none());
+    }
+
+    #[tokio::test]
+    async fn database_context_builds_the_iam_service_with_its_own_keys() {
+        // Never connects: building the service runs no query.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://smartcard_api@127.0.0.1/unused")
+            .unwrap();
+
+        // `IamAccounts::new` refuses envelope keys as MFA keys.
+        let context = AppContext::with_database(Config::for_testing(), pool).unwrap();
+
+        assert!(context.iam().is_some());
     }
 }

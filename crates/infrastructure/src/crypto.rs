@@ -208,6 +208,10 @@ impl EnvelopeKeyring {
         self.aad_context = aad_context;
         self
     }
+    /// Returns the associated-data context of this keyring.
+    pub fn aad_context(&self) -> &'static str {
+        self.aad_context
+    }
 
     /// Parses `key-id:base64url-key` entries separated by commas.
     pub fn parse(keyring: &str, active_key_id: &str) -> Result<Self> {
