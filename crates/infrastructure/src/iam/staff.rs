@@ -43,7 +43,7 @@ const STAFF_LOGIN_ACCOUNT_SCOPE: &str = "iam.staff_login.failure.account";
 const MFA_FAILURE_SCOPE: &str = "iam.mfa.failure.user";
 
 /// Associated-data label of encrypted TOTP secrets.
-const TOTP_SECRET_LABEL: &str = "TOTP";
+pub(super) const TOTP_SECRET_LABEL: &str = "TOTP";
 
 /// Reason recorded for roles assigned by the bootstrap CLI.
 const BOOTSTRAP_ROLE_REASON: &str = "Bootstrap assignment (smartcard-admin create-staff)";

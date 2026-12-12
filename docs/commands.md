@@ -187,8 +187,7 @@ Copy the envelope keyring to both `.env` and `.env.worker`.
 The lookup, CSRF and MFA keys belong to the API only.
 
 The MFA keyring encrypts long-lived TOTP secrets: never remove a key
-while factors encrypted with it remain active (re-encryption tooling
-comes with LOT-04.4).
+while secrets encrypted with it remain (rotation procedure: section 16).
 
 ## 11. Local email (Mailpit) and worker
 
@@ -205,6 +204,15 @@ CTRL+C or SIGTERM after finishing the current event.
 
 Real delivery tests (Gmail application password, Brevo) only change
 the `SMTP_*` variables of `.env.worker`.
+
+The worker also purges expired data at startup, then every
+`WORKER_PURGE_INTERVAL_SECS` (log line `Expired data purged` with the
+number of rows). With `WORKER_METRICS_ENABLED=true`:
+
+    curl -s http://127.0.0.1:9092/metrics | grep smartcard_worker
+
+Useful alerts: `smartcard_worker_outbox_events{status="dead"} > 0`,
+`time() - smartcard_worker_last_purge_success_timestamp_seconds > 3600`.
 
 ## 12. Manual account flow
 
@@ -330,7 +338,6 @@ recovery codes requires a second factor proven within 5 minutes
 The script downloads a pinned SecLists file (MIT), verifies its
 checksum and keeps entries of 15 to 128 characters.
 
-
 ## 15. Staff roles and sessions
 
 Requires a staff member holding `SECURITY_ADMIN` (permission
@@ -377,8 +384,49 @@ curl -s -X POST $API/admin/users/<id>/sessions/revoke-all "${S[@]}" \
 Role changes apply to open sessions at their next request:
 permissions are read from PostgreSQL at every request.
 
+
+## 16. MFA key rotation
+
+TOTP secrets live as long as the factor: an MFA key can only be
+removed once no secret uses it. The re-encryption command is the only
+one using the schema owner role.
+
+1. Generate a key and add it as the active key, keeping the old one,
+   then restart the API (new enrollments use the new key):
+
+   ```dotenv
+   CRYPTO_MFA_KEYS=mfa-1:<OLD_KEY>,mfa-2:<NEW_KEY>
+   CRYPTO_MFA_ACTIVE_KEY_ID=mfa-2
+   ```
+
+2. Re-encrypt every secret with the active key:
+
+   ```bash
+   set -a; source .env.postgres; set +a
+   export MIGRATION_DATABASE_URL="postgresql://smartcard_migrator:${SMARTCARD_MIGRATOR_PASSWORD}@127.0.0.1:5432/smartcard?sslmode=disable"
+
+   cargo run -p smartcard-backend --bin smartcard-admin -- reencrypt-mfa-secrets --dry-run
+   cargo run -p smartcard-backend --bin smartcard-admin -- reencrypt-mfa-secrets
+   ```
+
+   The command prints the number of secrets per key before and after.
+
+3. When the old key protects 0 secrets, remove it from
+   `CRYPTO_MFA_KEYS` and restart the API.
+
+Never remove a key that still protects secrets: the staff members
+concerned could no longer sign in (`reissue-enrollment` is then the
+only way back).
+
+## 17. Common password list
+
+`crates/domain/data/common-passwords.txt` is generated, never edited:
+
+    ./scripts/update-common-passwords.sh
+
+The script downloads a pinned SecLists file (MIT), verifies its
+checksum and keeps entries of 15 to 128 characters.
+
+
 Copy the envelope keyring to both `.env` and `.env.worker`.
 The lookup and CSRF keys belong to the API only.
-
-
-

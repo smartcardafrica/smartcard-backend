@@ -166,6 +166,9 @@ mod tests {
             ("http://localhost:3001", false),
             ("https://localhost:3000", false),
             ("http://localhost:3000.evil.example", false),
+            // A subdomain of the trusted host is another origin.
+            ("http://admin.localhost:3000", false),
+            ("http://localhost:3000/", false),
             ("null", false),
         ] {
             headers.insert(ORIGIN, HeaderValue::from_static(origin));

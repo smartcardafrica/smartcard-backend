@@ -15,6 +15,10 @@ pub const API_ROLE: &str = "smartcard_api";
 /// PostgreSQL role used by the outbox worker.
 pub const WORKER_ROLE: &str = "smartcard_worker";
 
+/// PostgreSQL role owning the schema (migrations and rare maintenance
+/// commands such as the re-encryption of MFA secrets).
+pub const MIGRATOR_ROLE: &str = "smartcard_migrator";
+
 /// Validated PostgreSQL configuration for the API process.
 #[derive(Clone)]
 pub struct DatabaseConfig {
@@ -181,6 +185,14 @@ pub async fn connect(config: &DatabaseConfig) -> Result<PgPool> {
         .map_err(|_| anyhow!("PostgreSQL startup deadline exceeded"))?
 }
 
+/// Opens a small pool with the schema owner role for a maintenance
+/// command run by an operator. Never used by the API or the worker.
+pub async fn connect_maintenance(config: &DatabaseConfig) -> Result<PgPool> {
+    timeout(config.startup_timeout, open_pool(config, MIGRATOR_ROLE))
+        .await
+        .map_err(|_| anyhow!("PostgreSQL startup deadline exceeded"))?
+}
+
 /// Creates the worker pool and verifies the worker privileges.
 pub async fn connect_worker(config: &DatabaseConfig) -> Result<PgPool> {
     let startup = async {
@@ -217,6 +229,12 @@ const API_REQUIREMENTS: &[(&str, &str)] = &[
 const WORKER_REQUIREMENTS: &[(&str, &str)] = &[
     ("operations.outbox", "SELECT"),
     ("iam.email_envelopes", "DELETE"),
+    // Purge of expired data (LOT-04.4).
+    ("operations.outbox", "DELETE"),
+    ("operations.idempotency_records", "DELETE"),
+    ("iam.auth_challenges", "DELETE"),
+    ("iam.sessions", "DELETE"),
+    ("iam.rate_limit_buckets", "DELETE"),
 ];
 
 /// Returns the requirements that are not met, as `relation (PRIVILEGE)`.

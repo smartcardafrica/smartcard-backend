@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod authorization;
 pub mod envelopes;
+pub mod mfa_keys;
 pub mod password_reset;
 pub mod rate_limit;
 pub mod recovery_codes;

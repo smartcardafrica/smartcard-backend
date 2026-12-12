@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (LOT-04.3b).
+Accepted (LOT-04.3b).
 
 ## Context
 

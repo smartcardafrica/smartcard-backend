@@ -2416,8 +2416,10 @@ name = "smartcard-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "dotenvy",
  "lettre",
+ "prometheus",
  "serde_json",
  "smartcard-application",
  "smartcard-domain",

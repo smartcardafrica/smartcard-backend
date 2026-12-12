@@ -144,7 +144,7 @@ pub async fn deliver<S: EmailSender>(
 }
 
 /// Deletes an envelope. A failure is logged: expired envelopes are
-/// purged later (LOT-04.4).
+/// deleted by the periodic purge.
 async fn discard(pool: &PgPool, id: EmailEnvelopeId, event: &ClaimedEvent) {
     if envelopes::delete(pool, id).await.is_err() {
         tracing::warn!(event_id = %event.id, "Email envelope deletion failed");

@@ -252,7 +252,8 @@ See `docs/commands.md` for the complete command reference.
 The application provides three observability signals:
 
 - HTTP and business logs through safe-http-telemetry and Grafana Loki.
-- Prometheus metrics through a dedicated private HTTP server.
+- Prometheus metrics through a dedicated private HTTP server (API on
+  port 9091, worker on port 9092: outbox events, backlog and purge).
 - Distributed traces through OpenTelemetry, OTLP and Grafana Tempo.
 
 ### Local observability stack
@@ -286,6 +287,7 @@ Enable the required exporters in the local `.env` file.
 | Grafana             | http://127.0.0.1:3000         |
 | Loki                | http://127.0.0.1:3100         |
 | Tempo               | http://127.0.0.1:3200         |
+| Worker metrics      | http://127.0.0.1:9092/metrics |
 
 The observability stack is intended for local Linux development.
 
@@ -298,6 +300,12 @@ private customer data in application logs or trace attributes.
 
 The API requires PostgreSQL and the database foundation migrations
 before startup.
+The worker purges expired technical data every 10 minutes: email
+envelopes, rate-limit counters and idempotency records as soon as they
+expire, challenges, sessions and published outbox events 30 days after
+their end (`WORKER_RETENTION_GRACE_DAYS`). It only holds `DELETE` and
+`SELECT` on key and date columns: it never reads tokens or personal
+data. The audit log is not purged.
 
 Generate local credentials once:
 

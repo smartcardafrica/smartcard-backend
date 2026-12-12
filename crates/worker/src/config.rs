@@ -7,6 +7,7 @@
 use std::{
     env::{self, VarError},
     fmt,
+    net::{IpAddr, SocketAddr},
     str::FromStr,
     time::Duration,
 };
@@ -16,7 +17,10 @@ use lettre::message::Mailbox;
 use smartcard_infrastructure::{
     crypto::EnvelopeKeyring,
     database::{DatabaseConfig, WORKER_ROLE},
+    retention::{BATCH_SIZE_RANGE, MAX_GRACE_DAYS, RetentionPolicy},
 };
+
+const SECONDS_PER_DAY: u64 = 24 * 3600;
 
 /// Transport security of the SMTP connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +118,49 @@ impl SmtpConfig {
     }
 }
 
+/// Periodic purge of expired data (LOT-04.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PurgeConfig {
+    pub enabled: bool,
+
+    /// Delay between two purge runs (the first run happens at startup).
+    pub interval: Duration,
+
+    pub policy: RetentionPolicy,
+}
+
+impl PurgeConfig {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            (Duration::from_secs(60)..=Duration::from_secs(SECONDS_PER_DAY))
+                .contains(&self.interval),
+            "WORKER_PURGE_INTERVAL_SECS must be between 60 and 86400"
+        );
+
+        ensure!(
+            BATCH_SIZE_RANGE.contains(&self.policy.batch_size),
+            "WORKER_PURGE_BATCH_SIZE must be between 100 and 10000"
+        );
+
+        let days = self.policy.grace.as_secs() / SECONDS_PER_DAY;
+
+        ensure!(
+            self.policy.grace.as_secs().is_multiple_of(SECONDS_PER_DAY)
+                && (1..=u64::from(MAX_GRACE_DAYS)).contains(&days),
+            "WORKER_RETENTION_GRACE_DAYS must be between 1 and 365"
+        );
+
+        Ok(())
+    }
+}
+
+/// Private Prometheus endpoint of the worker (never public).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetricsConfig {
+    pub enabled: bool,
+    pub address: SocketAddr,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogFormat {
     Pretty,
@@ -130,6 +177,8 @@ pub struct WorkerConfig {
     pub poll_interval: Duration,
     pub envelope_keyring: EnvelopeKeyring,
     pub smtp: SmtpConfig,
+    pub purge: PurgeConfig,
+    pub metrics: MetricsConfig,
 }
 
 impl WorkerConfig {
@@ -194,6 +243,25 @@ impl WorkerConfig {
                 from,
                 timeout: Duration::from_secs(parse_env("SMTP_TIMEOUT_SECS", "10")?),
             },
+            purge: PurgeConfig {
+                enabled: parse_env("WORKER_PURGE_ENABLED", "true")?,
+                interval: Duration::from_secs(parse_env("WORKER_PURGE_INTERVAL_SECS", "600")?),
+                policy: RetentionPolicy {
+                    grace: Duration::from_secs(
+                        parse_env::<u64>("WORKER_RETENTION_GRACE_DAYS", "30")?
+                            .saturating_mul(SECONDS_PER_DAY),
+                    ),
+                    batch_size: parse_env("WORKER_PURGE_BATCH_SIZE", "1000")?,
+                },
+            },
+
+            metrics: MetricsConfig {
+                enabled: parse_env("WORKER_METRICS_ENABLED", "false")?,
+                address: SocketAddr::new(
+                    parse_env::<IpAddr>("WORKER_METRICS_HOST", "127.0.0.1")?,
+                    parse_env("WORKER_METRICS_PORT", "9092")?,
+                ),
+            },
         };
 
         config.validate()?;
@@ -214,7 +282,12 @@ impl WorkerConfig {
             (Duration::from_millis(100)..=Duration::from_secs(60)).contains(&self.poll_interval),
             "WORKER_POLL_INTERVAL_MS must be between 100 and 60000"
         );
+        ensure!(
+            self.metrics.address.port() > 0,
+            "WORKER_METRICS_PORT must be greater than zero"
+        );
 
+        self.purge.validate()?;
         self.smtp.validate(self.public_environment)
     }
 }
@@ -254,7 +327,63 @@ mod tests {
             poll_interval: Duration::from_secs(1),
             envelope_keyring: EnvelopeKeyring::for_testing(),
             smtp: SmtpConfig::for_testing(),
+            purge: PurgeConfig {
+                enabled: true,
+                interval: Duration::from_secs(600),
+                policy: RetentionPolicy::reference(),
+            },
+            metrics: MetricsConfig {
+                enabled: false,
+                address: "127.0.0.1:9092".parse().unwrap(),
+            },
         }
+    }
+
+    #[test]
+    fn purge_settings_are_bounded() {
+        let day = Duration::from_secs(SECONDS_PER_DAY);
+
+        for (interval, batch_size, grace, valid) in [
+            (Duration::from_secs(600), 1_000, day * 30, true),
+            (Duration::from_secs(60), 100, day, true),
+            (
+                Duration::from_secs(SECONDS_PER_DAY),
+                10_000,
+                day * 365,
+                true,
+            ),
+            (Duration::from_secs(59), 1_000, day * 30, false),
+            (Duration::from_secs(600), 99, day * 30, false),
+            (Duration::from_secs(600), 10_001, day * 30, false),
+            (Duration::from_secs(600), 1_000, Duration::ZERO, false),
+            (Duration::from_secs(600), 1_000, day * 366, false),
+            (
+                Duration::from_secs(600),
+                1_000,
+                day + Duration::from_secs(1),
+                false,
+            ),
+        ] {
+            let mut config = config();
+
+            config.purge.interval = interval;
+            config.purge.policy = RetentionPolicy { grace, batch_size };
+
+            assert_eq!(
+                config.validate().is_ok(),
+                valid,
+                "{interval:?} {batch_size} {grace:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn metrics_need_a_port() {
+        let mut config = config();
+
+        config.metrics.address = "127.0.0.1:0".parse().unwrap();
+
+        assert!(config.validate().is_err());
     }
 
     #[test]

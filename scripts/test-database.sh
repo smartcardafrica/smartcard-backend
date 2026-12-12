@@ -54,7 +54,7 @@ DATABASE_URL="$TEST_MIGRATION_DATABASE_URL" \
 echo "Running PostgreSQL integration tests"
 
 # Suites share one database and the outbox: run them sequentially.
-for suite in database_foundation iam_accounts iam_sessions iam_staff iam_roles; do
+for suite in database_foundation iam_accounts iam_sessions iam_staff iam_roles iam_hardening; do
     cargo test \
         --locked \
         --package smartcard-backend \

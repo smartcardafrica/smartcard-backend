@@ -294,6 +294,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saturation_is_bounded_by_the_deadline() {
+        let mut config = PasswordHashingConfig::owasp_minimum();
+
+        config.max_concurrency = 2;
+        config.timeout = Duration::from_secs(1);
+
+        let hasher = Argon2idHasher::new(&config).unwrap();
+
+        // Every computation slot is busy: a new request waits for a
+        // slot, then fails at its deadline instead of queueing forever.
+        let busy = hasher.permits.clone().acquire_many_owned(2).await.unwrap();
+
+        let started = Instant::now();
+        let result = hasher.hash_raw("correct horse battery staple").await;
+
+        assert!(matches!(result, Err(PasswordHashingError::Timeout)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        // The request that gave up holds no slot: once the busy slots
+        // are released, every slot is available again. (A real hash is
+        // not timed here: an unoptimized build running other Argon2id
+        // tests in parallel can exceed this short deadline.)
+        drop(busy);
+
+        assert_eq!(hasher.permits.available_permits(), 2);
+    }
+
+    #[tokio::test]
     async fn hashes_with_argon2id_and_verifies() {
         let hasher = Argon2idHasher::new(&PasswordHashingConfig::owasp_minimum()).unwrap();
 

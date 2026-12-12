@@ -4,28 +4,39 @@
 //! Staff accounts are never created through public routes. The first
 //! administrator is bootstrapped here, without any default password:
 //! the command prints a one-time enrollment link.
-
+//!
+//! `reencrypt-mfa-secrets` is the only command using the schema owner
+//! role (`MIGRATION_DATABASE_URL`): the API role cannot rewrite secrets.
 use anyhow::{Context, Result, anyhow, bail};
 use uuid::Uuid;
 
 use smartcard_backend::{app::load_dotenv, config::settings::Config, context::AppContext};
 use smartcard_domain::iam::{DisplayName, EmailAddress};
 use smartcard_infrastructure::{
-    database,
-    iam::{AccountError, NewStaff, RequestMeta, StaffEnrollmentLink},
+    database::{self, DatabaseConfig, MIGRATOR_ROLE},
+    iam::{
+        AccountError, NewStaff, RequestMeta, StaffEnrollmentLink,
+        mfa_keys::{self, MfaKeyUsage},
+    },
 };
 
 const USAGE: &str = "\
 Usage:
   smartcard-admin create-staff --email <EMAIL> --name <NAME> --role <ROLE> [--role <ROLE>...]
   smartcard-admin reissue-enrollment --email <EMAIL>
+  smartcard-admin reencrypt-mfa-secrets [--dry-run]
 
 Staff roles: SALES, FINANCE, PRODUCTION_OPERATOR, INVENTORY_MANAGER,
 SUPPORT, PLATFORM_ADMIN, SECURITY_ADMIN, AUDITOR.
 
 The enrollment link is printed once. Give it to the staff member
 through a trusted channel: it lets them choose a password and a TOTP
-authenticator.";
+authenticator.
+
+reencrypt-mfa-secrets re-encrypts every TOTP secret with the active key
+of CRYPTO_MFA_KEYS, then prints how many secrets each key protects. It
+connects with MIGRATION_DATABASE_URL (smartcard_migrator role). Remove
+an old key only when it protects no secret any more.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -36,6 +47,9 @@ enum Command {
     },
     ReissueEnrollment {
         email: String,
+    },
+    ReencryptMfaSecrets {
+        dry_run: bool,
     },
     Help,
 }
@@ -59,6 +73,9 @@ async fn main() -> Result<()> {
     load_dotenv()?;
 
     let config = Config::from_env()?;
+    if let Command::ReencryptMfaSecrets { dry_run } = command {
+        return reencrypt_mfa_secrets(&config, dry_run).await;
+    }
     let pool = database::connect(&config.database).await?;
     let context = AppContext::with_database(config, pool.clone())?;
     let iam = context
@@ -90,7 +107,9 @@ async fn main() -> Result<()> {
             iam.reissue_staff_enrollment(&email, &meta).await
         }
 
-        Command::Help => unreachable!("Help is handled before connecting"),
+        Command::ReencryptMfaSecrets { .. } | Command::Help => {
+            unreachable!("Handled before connecting with the API role")
+        }
     };
 
     pool.close().await;
@@ -114,6 +133,59 @@ async fn main() -> Result<()> {
         Err(AccountError::NotFound) => bail!("No staff account uses this email address"),
 
         Err(error) => Err(error).context("Operation failed"),
+    }
+}
+
+/// Re-encrypts TOTP secrets with the active MFA key.
+async fn reencrypt_mfa_secrets(config: &Config, dry_run: bool) -> Result<()> {
+    let url = std::env::var("MIGRATION_DATABASE_URL")
+        .context("MIGRATION_DATABASE_URL is required (smartcard_migrator role)")?;
+
+    let mut database = DatabaseConfig::from_url(&url).context("Invalid MIGRATION_DATABASE_URL")?;
+
+    database.min_connections = 1;
+    database.max_connections = 2;
+
+    let public_environment =
+        config.app.environment.is_production() || config.app.environment.is_staging();
+
+    database.validate_for_role(MIGRATOR_ROLE, public_environment)?;
+
+    let pool = database::connect_maintenance(&database).await?;
+    let keyring = &config.crypto.mfa_keyring;
+
+    println!("Active MFA key: {}", keyring.active_key_id());
+    print_usage("Before", &mfa_keys::mfa_key_usage(&pool).await?);
+
+    if dry_run {
+        pool.close().await;
+        println!("Dry run: nothing changed.");
+        return Ok(());
+    }
+
+    let result = mfa_keys::reencrypt_mfa_secrets(&pool, keyring).await;
+
+    let usage = mfa_keys::mfa_key_usage(&pool).await;
+
+    pool.close().await;
+
+    let reencrypted = result.context("Re-encryption stopped")?;
+
+    println!("Re-encrypted secrets: {reencrypted}");
+    print_usage("After", &usage?);
+
+    Ok(())
+}
+
+fn print_usage(title: &str, usage: &[MfaKeyUsage]) {
+    println!("{title}:");
+
+    if usage.is_empty() {
+        println!("  no TOTP secret");
+    }
+
+    for key in usage {
+        println!("  {}: {} secret(s)", key.key_id, key.secrets);
     }
 }
 
@@ -143,6 +215,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command> {
     match command {
         "help" | "--help" | "-h" => return Ok(Command::Help),
         "create-staff" | "reissue-enrollment" => {}
+        "reencrypt-mfa-secrets" => {
+            let dry_run = match args.next().as_deref() {
+                None => false,
+                Some("--dry-run") => true,
+                Some(other) => bail!("Unexpected argument {other} for {command}"),
+            };
+
+            if let Some(other) = args.next() {
+                bail!("Unexpected argument {other} for {command}");
+            }
+
+            return Ok(Command::ReencryptMfaSecrets { dry_run });
+        }
         _ => bail!("Unknown command {command}"),
     }
 
@@ -233,6 +318,25 @@ mod tests {
             ],
             vec!["drop-database"],
             vec!["create-staff", "--email", "a@b.tg", "--email", "c@d.tg"],
+        ] {
+            assert!(parse(args(&line)).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn parses_reencrypt_mfa_secrets() {
+        assert_eq!(
+            parse(args(&["reencrypt-mfa-secrets"])).unwrap(),
+            Command::ReencryptMfaSecrets { dry_run: false }
+        );
+        assert_eq!(
+            parse(args(&["reencrypt-mfa-secrets", "--dry-run"])).unwrap(),
+            Command::ReencryptMfaSecrets { dry_run: true }
+        );
+
+        for line in [
+            vec!["reencrypt-mfa-secrets", "--email", "a@b.tg"],
+            vec!["reencrypt-mfa-secrets", "--dry-run", "--dry-run"],
         ] {
             assert!(parse(args(&line)).is_err(), "{line:?}");
         }

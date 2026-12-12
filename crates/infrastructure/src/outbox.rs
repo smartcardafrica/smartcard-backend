@@ -232,3 +232,28 @@ pub async fn fail(
 
     Ok(result.rows_affected() == 1)
 }
+
+/// Events waiting for delivery and events that exhausted their retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutboxBacklog {
+    pub pending: i64,
+
+    /// `DEAD` events: never retried, kept for diagnosis.
+    pub dead: i64,
+}
+
+/// Counts pending and dead events (worker metrics).
+pub async fn backlog(pool: &PgPool) -> Result<OutboxBacklog, sqlx::Error> {
+    let (pending, dead) = sqlx::query_as::<_, (i64, i64)>(
+        r#"
+        SELECT
+            count(*) FILTER (WHERE status = 'PENDING'),
+            count(*) FILTER (WHERE status = 'DEAD')
+        FROM operations.outbox
+        "#,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    Ok(OutboxBacklog { pending, dead })
+}

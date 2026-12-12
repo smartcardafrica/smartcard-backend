@@ -1009,8 +1009,16 @@ async fn assert_least_privilege(harness: &Harness) {
     ));
 
     // The worker never reads sessions.
+    // assert!(denied(
+    //     sqlx::query("SELECT 1 FROM iam.sessions")
+    //         .execute(&harness.worker)
+    //         .await
+    // ));
+
+    // The worker never reads session content. Since LOT-04.4 it may
+    // read the identifier and end dates to purge ended sessions.
     assert!(denied(
-        sqlx::query("SELECT 1 FROM iam.sessions")
+        sqlx::query("SELECT token_digest, user_id, user_agent FROM iam.sessions")
             .execute(&harness.worker)
             .await
     ));

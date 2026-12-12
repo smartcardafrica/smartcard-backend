@@ -94,9 +94,5 @@ catalog at every request and no possible self-elevation or lockout.
 
 ## Status
 
-Compiled and tested by the authoring environment: 288 tests passing,
-Clippy clean, the five PostgreSQL suites passing on PostgreSQL 16 with
-the production roles and grants, manual CLI and curl flow (catalog,
-staff list, assignment, replay, self-assignment refused, removal,
-session revocation; logs free of reasons, emails and identifiers).
-Pending: `test-database.sh` with Docker and manual validation.
+Validated: 288 tests, Clippy, `test-database.sh` with Docker (five
+PostgreSQL suites) on 12 December 2026.
