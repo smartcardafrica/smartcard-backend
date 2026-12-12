@@ -79,6 +79,21 @@ pub const AUDIT_RECOVERY_CODES_ROTATED: &str = "iam.mfa.recovery_codes_rotated";
 /// A staff session proved a fresh second factor.
 pub const AUDIT_REAUTHENTICATED: &str = "iam.session.reauthenticated";
 
+/// Audit resource type for permissions (authorization refusals).
+pub const AUDIT_RESOURCE_PERMISSION: &str = "iam.permission";
+
+/// A staff member lacked the permission required by an action.
+pub const AUDIT_AUTHORIZATION_DENIED: &str = "iam.authorization.denied";
+
+/// A role was assigned to a staff member through the API.
+pub const AUDIT_ROLE_ASSIGNED: &str = "iam.role.assigned";
+
+/// A role was removed from a staff member.
+pub const AUDIT_ROLE_REVOKED: &str = "iam.role.revoked";
+
+/// Every session of a staff member was revoked by another one.
+pub const AUDIT_STAFF_SESSIONS_REVOKED: &str = "iam.staff.sessions_revoked";
+
 /// Transactional email templates rendered by the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

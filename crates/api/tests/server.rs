@@ -300,6 +300,15 @@ async fn cors_only_allows_explicit_origins() {
 
         if allowed {
             assert_eq!(actual, Some(origin));
+
+            // Clients read the replay flag of idempotent commands.
+            let exposed = response
+                .headers()
+                .get("access-control-expose-headers")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+
+            assert!(exposed.contains("idempotent-replayed"), "{exposed}");
         } else {
             assert!(actual.is_none());
         }

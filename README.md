@@ -65,7 +65,13 @@ cargo run -p smartcard-worker
 | POST /api/v1/admin/auth/reauthenticate | Fresh TOTP proof for sensitive actions |
 | GET /api/v1/admin/me           | Returns the signed-in staff member and roles |
 | POST /api/v1/admin/me/mfa/recovery-codes/rotate | Replaces the recovery codes (fresh proof) |
-
+| GET /api/v1/admin/roles        | Staff role catalog and permissions          |
+| GET /api/v1/admin/staff        | Staff accounts (keyset pagination)          |
+| GET /api/v1/admin/users/{id}/roles | Roles of a staff member                 |
+| POST /api/v1/admin/users/{id}/roles | Assigns a role (reason, Idempotency-Key) |
+| POST /api/v1/admin/users/{id}/roles/{key}/revoke | Removes a role (reason, Idempotency-Key) |
+| POST /api/v1/admin/users/{id}/sessions/revoke-all | Signs a staff member out everywhere |
+  
 The default application address is:
 
 http://127.0.0.1:8000
@@ -112,6 +118,12 @@ Routes under `/api/v1/admin` use another origin
 `__Host-sc_admin_presession`) and their own CSRF token
 (`GET /api/v1/admin/auth/csrf`). Staff accounts are created with the
 `smartcard-admin` CLI (see `docs/commands.md`).
+
+
+Administration routes check a permission (`iam.roles.assign`, ...)
+read from the role catalog at every request, never a role name. Role
+and session commands also require a second factor proven within
+5 minutes, a reason and an `Idempotency-Key` header.
 
 Operational health endpoints remain outside the versioned API.
 

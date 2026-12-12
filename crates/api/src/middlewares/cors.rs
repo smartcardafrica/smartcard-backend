@@ -41,6 +41,7 @@ pub fn apply(router: Router, config: &HttpConfig) -> Router {
             header::LOCATION,
             header::RETRY_AFTER,
             HeaderName::from_static("x-request-id"),
+            HeaderName::from_static("idempotent-replayed"),
         ])
         .allow_credentials(false)
         .max_age(Duration::from_secs(600));

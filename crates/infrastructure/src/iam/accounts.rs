@@ -192,6 +192,30 @@ pub enum AccountError {
     #[error("the roles are unknown or not assignable to staff")]
     InvalidRoles,
 
+    #[error("the staff member lacks the required permission")]
+    Forbidden,
+
+    #[error("staff members cannot target their own account")]
+    SelfAction,
+
+    #[error("the last active security administrator cannot lose the role")]
+    LastSecurityAdmin,
+
+    #[error("the role is already assigned")]
+    RoleAlreadyAssigned,
+
+    #[error("the role is not assigned")]
+    RoleNotAssigned,
+
+    #[error("the account state does not allow this operation")]
+    InvalidState,
+
+    #[error("the idempotency key was used for another request or has expired")]
+    IdempotencyConflict,
+
+    #[error("a request with the same idempotency key is in progress")]
+    RequestInProgress,
+
     #[error("rate limit exceeded")]
     RateLimited { retry_after: Duration },
 

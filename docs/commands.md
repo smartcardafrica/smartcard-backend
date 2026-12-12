@@ -170,7 +170,7 @@ cargo install watchexec-cli --locked
 watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 ```
 
-## 7. Application keys
+## 10. Application keys
 
 The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
 `CRYPTO_ENVELOPE_ACTIVE_KEY_ID`, `CRYPTO_LOOKUP_KEY`,
@@ -206,7 +206,7 @@ CTRL+C or SIGTERM after finishing the current event.
 Real delivery tests (Gmail application password, Brevo) only change
 the `SMTP_*` variables of `.env.worker`.
 
-## 9. Manual account flow
+## 12. Manual account flow
 
 Unsafe requests under `/api/v1/auth` and `/api/v1/me` need an `Origin`
 equal to the origin of `WEB_PUBLIC_BASE_URL` and a CSRF token bound to
@@ -238,7 +238,7 @@ curl -i -X POST $API/auth/email/verify \
     -d '{"token":"<token>"}'
 ```
 
-## 12. Manual session flow
+## 13. Manual session flow
 
 ```bash
 # Login: returns a new CSRF token bound to the session cookie
@@ -267,7 +267,7 @@ session is opened: sign in again.
 After `POST /me/password/change` (204, new session cookie), fetch a
 new CSRF token with `GET $API/auth/csrf` and the new cookie.
 
-## 13. Staff accounts (smartcard-admin)
+## 14. Staff accounts (smartcard-admin)
 
 Staff accounts are never created through public routes. The CLI runs
 with the API environment (`.env`, `smartcard_api` role):
@@ -331,12 +331,54 @@ The script downloads a pinned SecLists file (MIT), verifies its
 checksum and keeps entries of 15 to 128 characters.
 
 
+## 15. Staff roles and sessions
+
+Requires a staff member holding `SECURITY_ADMIN` (permission
+`iam.roles.assign`; `iam.staff.sessions.revoke` for sessions). Every
+command needs:
+
+- a second factor proven within 5 minutes (sign-in or
+  `POST /admin/auth/reauthenticate`), otherwise `403 REAUTH_REQUIRED`;
+- a reason of 10 to 500 characters, recorded in the audit log;
+- an `Idempotency-Key` header (one UUID per intention): a retry with
+  the same key and body returns the first response with
+  `Idempotent-Replayed: true`; another body gives `409 IDEMPOTENCY_CONFLICT`.
+
+A staff member never changes their own roles or sessions
+(`403 SELF_ACTION_FORBIDDEN`), and the last active `SECURITY_ADMIN`
+keeps the role (`409 LAST_SECURITY_ADMIN`).
+
+After step 3 of the previous section, the CSRF token is bound to the
+staff session: take it from the `mfa/verify` response.
+
+```bash
+TOKEN=$(grep -o '"csrf_token":"[^"]*' /tmp/admin-login.txt | cut -d'"' -f4)
+S=(-H "Origin: $ADMIN" -H "Cookie: $SESSION" -H "X-CSRF-Token: $TOKEN" -H 'Content-Type: application/json')
+
+# Catalog, staff list (keyset pages: ?limit=50&cursor=<next_cursor>)
+curl -s $API/admin/roles -H "Cookie: $SESSION"
+curl -s "$API/admin/staff?limit=50" -H "Cookie: $SESSION"
+curl -s $API/admin/users/<id>/roles -H "Cookie: $SESSION"
+
+# Assign, remove (POST action with a reason, never DELETE)
+curl -s -X POST $API/admin/users/<id>/roles "${S[@]}" \
+    -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"role_key":"FINANCE","reason":"Prise de poste au service financier"}'
+curl -s -X POST $API/admin/users/<id>/roles/FINANCE/revoke "${S[@]}" \
+    -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"reason":"Fin de mission au service financier"}'
+
+# Sign a staff member out everywhere
+curl -s -X POST $API/admin/users/<id>/sessions/revoke-all "${S[@]}" \
+    -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"reason":"Poste de travail perdu, deconnexion"}'
+```
+
+Role changes apply to open sessions at their next request:
+permissions are read from PostgreSQL at every request.
 
 Copy the envelope keyring to both `.env` and `.env.worker`.
 The lookup and CSRF keys belong to the API only.
 
 
 
-
-cargo run -p smartcard-backend --bin smartcard-admin -- \
-    create-staff --email admin@smartcard.test --name "Kossi Admin" --role SECURITY_ADMIN

@@ -94,8 +94,10 @@ factor.
 
 ## Status
 
-Compiled and tested by the authoring environment: 266 tests passing,
-Clippy clean, the four PostgreSQL suites passing on PostgreSQL 16 with
-the production roles and grants, manual CLI and curl flow (enrollment,
-sign-in, `/admin/me`). Pending: `test-database.sh` with Docker and
-manual validation.
+Validated: 266 tests, Clippy, `test-database.sh` (four PostgreSQL
+suites) and manual CLI and curl flow (commit `1988e03`).
+
+Follow-up fix `fix(iam): encrypt TOTP secrets with the dedicated MFA
+keyring`: `AppContext` passed the envelope keyring as MFA keyring;
+`IamAccounts::new` now refuses it at startup. Staff enrolled before the
+fix must be re-enrolled (`smartcard-admin reissue-enrollment`).

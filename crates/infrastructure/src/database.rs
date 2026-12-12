@@ -209,6 +209,8 @@ const API_REQUIREMENTS: &[(&str, &str)] = &[
     ("iam.mfa_credentials", "INSERT"),
     ("iam.mfa_recovery_codes", "INSERT"),
     ("iam.user_roles", "INSERT"),
+    ("iam.user_roles", "INSERT"),
+    ("iam.user_roles", "DELETE"),
 ];
 
 /// Tables and privileges the worker needs: (relation, privilege).

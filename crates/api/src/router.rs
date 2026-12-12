@@ -9,7 +9,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     context::AppContext,
-    controllers::{admin, auth, health, hello, me},
+    controllers::{admin, admin_roles, auth, health, hello, me},
     middlewares::{csrf, request_id::with_request_ids, with_http_middleware},
     openapi::ApiDoc,
 };
@@ -36,8 +36,8 @@ fn browser_router(context: &AppContext) -> Router<AppContext> {
 /// Builds the endpoints of the administration application.
 ///
 /// Same protection as `browser_router`, with the administration origin,
-/// cookies and CSRF binding kinds. Administration modules (LOT-04.3b
-/// and later) must be merged here.
+/// cookies and CSRF binding kinds. Administration modules must be
+/// merged here.
 fn admin_browser_router(context: &AppContext) -> Router<AppContext> {
     Router::new()
         .route("/admin/auth/csrf", get(admin::csrf_handler))
@@ -61,7 +61,27 @@ fn admin_browser_router(context: &AppContext) -> Router<AppContext> {
             "/admin/me/mfa/recovery-codes/rotate",
             post(admin::rotate_recovery_codes_handler),
         )
+        .merge(admin_iam_router())
         .route_layer(from_fn_with_state(context.clone(), csrf::protect_admin))
+}
+
+/// Builds the role management endpoints (LOT-04.3b).
+fn admin_iam_router() -> Router<AppContext> {
+    Router::new()
+        .route("/admin/roles", get(admin_roles::roles_handler))
+        .route("/admin/staff", get(admin_roles::staff_handler))
+        .route(
+            "/admin/users/{id}/roles",
+            get(admin_roles::user_roles_handler).post(admin_roles::assign_role_handler),
+        )
+        .route(
+            "/admin/users/{id}/roles/{key}/revoke",
+            post(admin_roles::revoke_role_handler),
+        )
+        .route(
+            "/admin/users/{id}/sessions/revoke-all",
+            post(admin_roles::revoke_sessions_handler),
+        )
 }
 
 /// Builds public authentication endpoints.

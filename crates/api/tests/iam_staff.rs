@@ -1029,7 +1029,8 @@ async fn assert_least_privilege(harness: &Harness) {
         "UPDATE iam.mfa_recovery_codes SET code_digest = code_digest WHERE id = $1",
         "DELETE FROM iam.mfa_recovery_codes WHERE id = $1",
         "UPDATE iam.users SET account_type = 'STAFF' WHERE id = $1",
-        "DELETE FROM iam.user_roles WHERE user_id = $1",
+        // Role rows are deleted (LOT-04.3b), never rewritten.
+        "UPDATE iam.user_roles SET assigned_by = NULL WHERE user_id = $1",
     ] {
         assert!(
             denied(sqlx::query(sql).bind(id).execute(&harness.api).await),

@@ -132,8 +132,32 @@ fn account_error(error: AccountError) -> IamFailure {
 
         AccountError::ReauthenticationRequired => AppError::recent_authentication_required().into(),
 
-        // Operator (CLI) errors: never produced by HTTP handlers.
-        AccountError::EmailAlreadyUsed | AccountError::InvalidRoles => {
+        AccountError::InvalidRoles => {
+            AppError::validation("The role is unknown or cannot be assigned to staff").into()
+        }
+
+        AccountError::Forbidden => AppError::forbidden().into(),
+
+        AccountError::SelfAction => AppError::self_action_forbidden().into(),
+
+        AccountError::LastSecurityAdmin => AppError::last_security_admin().into(),
+
+        AccountError::RoleAlreadyAssigned => {
+            AppError::invalid_state("The role is already assigned").into()
+        }
+
+        AccountError::RoleNotAssigned => AppError::invalid_state("The role is not assigned").into(),
+
+        AccountError::InvalidState => {
+            AppError::invalid_state("The account state does not allow this change").into()
+        }
+
+        AccountError::IdempotencyConflict => AppError::idempotency_conflict().into(),
+
+        AccountError::RequestInProgress => AppError::request_in_progress().into(),
+
+        // Operator (CLI) error: never produced by HTTP handlers.
+        AccountError::EmailAlreadyUsed => {
             AppError::validation("The request cannot be processed").into()
         }
 
@@ -205,6 +229,47 @@ mod tests {
         let response = IamFailure::from(AccountError::NotFound).into_response();
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn authorization_failures_keep_the_session() {
+        for (error, status, code) in [
+            (AccountError::Forbidden, StatusCode::FORBIDDEN, "FORBIDDEN"),
+            (
+                AccountError::SelfAction,
+                StatusCode::FORBIDDEN,
+                "SELF_ACTION_FORBIDDEN",
+            ),
+            (
+                AccountError::LastSecurityAdmin,
+                StatusCode::CONFLICT,
+                "LAST_SECURITY_ADMIN",
+            ),
+            (
+                AccountError::RoleAlreadyAssigned,
+                StatusCode::CONFLICT,
+                "INVALID_STATE",
+            ),
+            (
+                AccountError::IdempotencyConflict,
+                StatusCode::CONFLICT,
+                "IDEMPOTENCY_CONFLICT",
+            ),
+            (
+                AccountError::InvalidRoles,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "VALIDATION_FAILED",
+            ),
+        ] {
+            let failure = staff_failure(error);
+
+            assert_eq!(failure.error.status, status);
+            assert_eq!(failure.error.code, code);
+
+            let response = failure.into_response();
+
+            assert!(!response.headers().contains_key(SET_COOKIE));
+        }
     }
 
     #[test]

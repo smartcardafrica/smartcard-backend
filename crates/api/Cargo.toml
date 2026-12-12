@@ -18,6 +18,7 @@ name = "smartcard_backend"
 path = "src/lib.rs"
 
 [dependencies]
+smartcard-application.workspace = true
 smartcard-infrastructure.workspace = true
 smartcard-domain.workspace = true
 
@@ -40,7 +41,12 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 
-utoipa = { version = "6.0.0", features = ["axum_extras", "chrono", "uuid", "yaml"] }
+utoipa = { version = "6.0.0", features = [
+    "axum_extras",
+    "chrono",
+    "uuid",
+    "yaml",
+] }
 
 utoipa-swagger-ui = { version = "10.0.2", features = [
     "axum",
@@ -79,7 +85,6 @@ tracing-opentelemetry = "0.34"
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
 
-smartcard-application.workspace = true
 smartcard-worker.workspace = true
 
 [lints]

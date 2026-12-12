@@ -179,6 +179,65 @@ impl AppError {
         )
     }
 
+    /// The staff member lacks the permission required by the action.
+    pub fn forbidden() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "You are not allowed to perform this action",
+        )
+    }
+
+    /// Staff members never change their own roles or sessions here.
+    pub fn self_action_forbidden() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "SELF_ACTION_FORBIDDEN",
+            "This action cannot target your own account",
+        )
+    }
+
+    /// Removing the role would leave no active security administrator.
+    pub fn last_security_admin() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "LAST_SECURITY_ADMIN",
+            "The last active security administrator cannot lose this role",
+        )
+    }
+
+    /// The resource state does not allow the requested change.
+    pub fn invalid_state(detail: &'static str) -> Self {
+        Self::new(StatusCode::CONFLICT, "INVALID_STATE", detail)
+    }
+
+    /// The `Idempotency-Key` was used for another request or expired.
+    pub fn idempotency_conflict() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "IDEMPOTENCY_CONFLICT",
+            "The idempotency key was already used for another request",
+        )
+    }
+
+    /// A request with the same `Idempotency-Key` is not finished.
+    pub fn request_in_progress() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "REQUEST_IN_PROGRESS",
+            "A request with the same idempotency key is in progress",
+        )
+    }
+
+    /// Malformed pagination cursor.
+    pub fn invalid_cursor() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CURSOR",
+            "The pagination cursor is invalid",
+        )
+    }
+
     pub fn timeout() -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,

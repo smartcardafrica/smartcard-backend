@@ -30,6 +30,12 @@ use utoipa::OpenApi;
         crate::controllers::admin::reauthenticate_handler,
         crate::controllers::admin::me_handler,
         crate::controllers::admin::rotate_recovery_codes_handler,
+        crate::controllers::admin_roles::roles_handler,
+        crate::controllers::admin_roles::staff_handler,
+        crate::controllers::admin_roles::user_roles_handler,
+        crate::controllers::admin_roles::assign_role_handler,
+        crate::controllers::admin_roles::revoke_role_handler,
+        crate::controllers::admin_roles::revoke_sessions_handler,
         crate::controllers::hello::hello_handler,
         crate::controllers::health::live_handler,
         crate::controllers::health::ready_handler
@@ -61,6 +67,15 @@ use utoipa::OpenApi;
             crate::models::admin::RecoveryCodesResponse,
             crate::models::admin::ReauthenticateRequest,
             crate::models::admin::StaffMeResponse,
+            crate::models::admin_roles::RoleResponse,
+            crate::models::admin_roles::RoleCatalogResponse,
+            crate::models::admin_roles::StaffMemberResponse,
+            crate::models::admin_roles::StaffListResponse,
+            crate::models::admin_roles::RoleAssignmentResponse,
+            crate::models::admin_roles::StaffRolesResponse,
+            crate::models::admin_roles::AssignRoleRequest,
+            crate::models::admin_roles::ReasonRequest,
+            crate::models::admin_roles::StaffSessionsRevokedResponse,
             crate::error::ProblemDetails
         )
     ),
@@ -86,7 +101,12 @@ use utoipa::OpenApi;
             name = "admin-me",
             description = "Account of the signed-in staff member (cookie __Host-sc_admin_session)"
         ),
-
+        (
+            name = "admin-iam",
+            description = "Staff roles and sessions. Permissions are read from the role \
+                           catalog at every request. Commands require a second factor \
+                           proven within 5 minutes, a reason and an Idempotency-Key."
+        ),
         (
             name = "hello",
             description = "Greeting endpoints"
