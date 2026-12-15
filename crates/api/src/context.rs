@@ -7,7 +7,9 @@ use sqlx::PgPool;
 
 use crate::config::settings::Config;
 use anyhow::Result;
-use smartcard_infrastructure::{database, iam::IamAccounts, password::Argon2idHasher};
+use smartcard_infrastructure::{
+    cards::CardBatches, database, iam::IamAccounts, password::Argon2idHasher,
+};
 
 /// Shared application state available to HTTP handlers.
 #[derive(Clone)]
@@ -20,6 +22,7 @@ struct AppContextInner {
     ready: AtomicBool,
     database: Option<PgPool>,
     iam: Option<IamAccounts>,
+    cards: Option<CardBatches>,
 }
 
 impl AppContext {
@@ -33,6 +36,7 @@ impl AppContext {
                 ready: AtomicBool::new(false),
                 database: None,
                 iam: None,
+                cards: None,
             }),
         }
     }
@@ -51,6 +55,12 @@ impl AppContext {
             config.crypto.lookup_key.clone(),
             config.iam.account_settings(),
         )?;
+        let cards = CardBatches::new(
+            pool.clone(),
+            iam.clone(),
+            config.crypto.nfc_keyring.clone(),
+            config.cards.public_base_url.clone(),
+        )?;
 
         Ok(Self {
             inner: Arc::new(AppContextInner {
@@ -58,6 +68,7 @@ impl AppContext {
                 ready: AtomicBool::new(false),
                 database: Some(pool),
                 iam: Some(iam),
+                cards: Some(cards),
             }),
         })
     }
@@ -65,6 +76,11 @@ impl AppContext {
     /// Returns the account service when PostgreSQL is available.
     pub fn iam(&self) -> Option<&IamAccounts> {
         self.inner.iam.as_ref()
+    }
+
+    /// Returns the card batch service when PostgreSQL is available.
+    pub fn cards(&self) -> Option<&CardBatches> {
+        self.inner.cards.as_ref()
     }
 
     /// Returns immutable application configuration.
@@ -175,5 +191,20 @@ mod tests {
         let context = AppContext::with_database(Config::for_testing(), pool).unwrap();
 
         assert!(context.iam().is_some());
+        assert!(context.cards().is_some());
+    }
+
+    #[tokio::test]
+    async fn card_batches_need_the_dedicated_nfc_keyring() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://smartcard_api@127.0.0.1/unused")
+            .unwrap();
+
+        let mut config = Config::for_testing();
+
+        // Same keys, MFA context: refused.
+        config.crypto.nfc_keyring = config.crypto.mfa_keyring.clone();
+
+        assert!(AppContext::with_database(config, pool).is_err());
     }
 }

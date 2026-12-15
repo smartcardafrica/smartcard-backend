@@ -608,12 +608,12 @@ impl IamAccounts {
 }
 
 /// Scope of an idempotency key: principal, method, route and target.
-fn idempotency_scope(actor: &ActorContext, route: &str) -> String {
+pub(crate) fn idempotency_scope(actor: &ActorContext, route: &str) -> String {
     format!("{}:{route}", actor.user_id())
 }
 
 /// Reserves the key; returns the earlier response on a replay.
-async fn reserve<T: DeserializeOwned>(
+pub(crate) async fn reserve<T: DeserializeOwned>(
     transaction: &mut Transaction<'_, Postgres>,
     scope: &str,
     key: &IdempotencyKey,
@@ -648,7 +648,7 @@ async fn reserve<T: DeserializeOwned>(
 }
 
 /// Stores the response of a successful command (status 200).
-async fn complete<T: Serialize>(
+pub(crate) async fn complete<T: Serialize>(
     transaction: &mut Transaction<'_, Postgres>,
     scope: &str,
     key: &IdempotencyKey,

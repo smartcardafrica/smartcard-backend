@@ -1,7 +1,8 @@
 use anyhow::{Result, bail, ensure};
 
 use smartcard_infrastructure::crypto::{
-    CsrfKey, EnvelopeKeyring, LookupKey, MFA_SECRET_AAD_CONTEXT, SymmetricKey,
+    CsrfKey, EnvelopeKeyring, LookupKey, MFA_SECRET_AAD_CONTEXT, NFC_PASSWORD_AAD_CONTEXT,
+    SymmetricKey,
 };
 
 use super::settings::read_env;
@@ -23,6 +24,9 @@ pub struct CryptoConfig {
 
     /// Encrypts TOTP secrets. API only: the worker never receives it.
     pub mfa_keyring: EnvelopeKeyring,
+
+    /// Encrypts the NFC write passwords of cards. API only.
+    pub nfc_keyring: EnvelopeKeyring,
 }
 
 impl CryptoConfig {
@@ -33,6 +37,8 @@ impl CryptoConfig {
         let csrf_key = required("CRYPTO_CSRF_KEY")?;
         let mfa_keyring = required("CRYPTO_MFA_KEYS")?;
         let mfa_active_key_id = required("CRYPTO_MFA_ACTIVE_KEY_ID")?;
+        let nfc_keyring = required("CRYPTO_NFC_KEYS")?;
+        let nfc_active_key_id = required("CRYPTO_NFC_ACTIVE_KEY_ID")?;
 
         Ok(Self {
             envelope_keyring: EnvelopeKeyring::parse(&keyring, &active_key_id)?,
@@ -40,6 +46,8 @@ impl CryptoConfig {
             csrf_key: CsrfKey::parse(&csrf_key)?,
             mfa_keyring: EnvelopeKeyring::parse(&mfa_keyring, &mfa_active_key_id)?
                 .with_aad_context(MFA_SECRET_AAD_CONTEXT),
+            nfc_keyring: EnvelopeKeyring::parse(&nfc_keyring, &nfc_active_key_id)?
+                .with_aad_context(NFC_PASSWORD_AAD_CONTEXT),
         })
     }
 
@@ -58,6 +66,15 @@ impl CryptoConfig {
             )
             .expect("Static testing keyring must be valid")
             .with_aad_context(MFA_SECRET_AAD_CONTEXT),
+            nfc_keyring: EnvelopeKeyring::new(
+                vec![(
+                    "nfc-test-1".to_owned(),
+                    SymmetricKey::from_bytes([0x88; 32]),
+                )],
+                "nfc-test-1",
+            )
+            .expect("Static testing keyring must be valid")
+            .with_aad_context(NFC_PASSWORD_AAD_CONTEXT),
         }
     }
 
@@ -78,6 +95,13 @@ impl CryptoConfig {
                 && !self.mfa_keyring.contains_key(self.lookup_key.key())
                 && !self.mfa_keyring.contains_key(self.csrf_key.key()),
             "CRYPTO_MFA_KEYS must differ from every other key"
+        );
+        ensure!(
+            !self.nfc_keyring.shares_key_with(&self.envelope_keyring)
+                && !self.nfc_keyring.shares_key_with(&self.mfa_keyring)
+                && !self.nfc_keyring.contains_key(self.lookup_key.key())
+                && !self.nfc_keyring.contains_key(self.csrf_key.key()),
+            "CRYPTO_NFC_KEYS must differ from every other key"
         );
 
         Ok(())
@@ -132,5 +156,17 @@ mod tests {
         };
 
         assert!(config.validate().is_err());
+
+        for nfc_keyring in [
+            EnvelopeKeyring::for_testing(),
+            CryptoConfig::for_testing().mfa_keyring,
+        ] {
+            let config = CryptoConfig {
+                nfc_keyring,
+                ..CryptoConfig::for_testing()
+            };
+
+            assert!(config.validate().is_err());
+        }
     }
 }

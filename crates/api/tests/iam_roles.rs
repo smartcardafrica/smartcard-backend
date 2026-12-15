@@ -507,11 +507,17 @@ async fn assert_catalog_matches_code(harness: &Harness) {
         .await
         .unwrap();
 
-        assert!(
-            granted_to.iter().any(|role| role == SECURITY_ADMIN_ROLE),
-            "{}",
-            permission.as_str()
-        );
+        // Every permission checked by the code is granted to a role;
+        // role and staff session management stay with SECURITY_ADMIN.
+        assert!(!granted_to.is_empty(), "{}", permission.as_str());
+
+        if permission.as_str().starts_with("iam.") {
+            assert!(
+                granted_to.iter().any(|role| role == SECURITY_ADMIN_ROLE),
+                "{}",
+                permission.as_str()
+            );
+        }
     }
 }
 

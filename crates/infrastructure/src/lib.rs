@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod cards;
 pub mod crypto;
 pub mod database;
 pub mod iam;

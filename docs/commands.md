@@ -141,7 +141,13 @@ Never run migrations with the `smartcard_api` or `smartcard_worker` roles.
 Set `DATABASE_URL` in `.env` with the `smartcard_api` role, then:
 
 ```bash
-cargo run -p smartcard-backend
+cargo run -p smartcard-backend --bin smartcard-backend
+```
+
+```bash
+cargo run -p smartcard-backend --bin smartcard-admin -- reencrypt-mfa-secrets --dry-run
+cargo run -p smartcard-backend --bin smartcard-admin -- reencrypt-mfa-secrets
+cargo run -p smartcard-backend --bin smartcard-admin -- reencrypt-mfa-secrets
 ```
 
 ## 7. PostgreSQL integration tests
@@ -174,17 +180,21 @@ watchexec --restart --exts rs,toml -- cargo run -p smartcard-backend
 
 The API refuses to start without `CRYPTO_ENVELOPE_KEYS`,
 `CRYPTO_ENVELOPE_ACTIVE_KEY_ID`, `CRYPTO_LOOKUP_KEY`,
-`CRYPTO_CSRF_KEY`, `CRYPTO_MFA_KEYS` and `CRYPTO_MFA_ACTIVE_KEY_ID`.
+`CRYPTO_CSRF_KEY`, `CRYPTO_MFA_KEYS`, `CRYPTO_MFA_ACTIVE_KEY_ID`,
+`CRYPTO_NFC_KEYS`, `CRYPTO_NFC_ACTIVE_KEY_ID` and `CARDS_PUBLIC_BASE_URL`.
 
 ```bash
 ./scripts/generate-key.sh   # envelope key
 ./scripts/generate-key.sh   # lookup key (must differ)
 ./scripts/generate-key.sh   # CSRF key (must differ from both)
 ./scripts/generate-key.sh   # MFA key (must differ from all)
+./scripts/generate-key.sh   # NFC key (must differ from all)
 ```
 
 Copy the envelope keyring to both `.env` and `.env.worker`.
-The lookup, CSRF and MFA keys belong to the API only.
+The lookup, CSRF, MFA and NFC keys belong to the API only. Keep a
+protected copy of the NFC key: without it, the stored write passwords
+of the cards cannot be read again.
 
 The MFA keyring encrypts long-lived TOTP secrets: never remove a key
 while secrets encrypted with it remain (rotation procedure: section 16).
@@ -384,7 +394,6 @@ curl -s -X POST $API/admin/users/<id>/sessions/revoke-all "${S[@]}" \
 Role changes apply to open sessions at their next request:
 permissions are read from PostgreSQL at every request.
 
-
 ## 16. MFA key rotation
 
 TOTP secrets live as long as the factor: an MFA key can only be
@@ -418,15 +427,78 @@ Never remove a key that still protects secrets: the staff members
 concerned could no longer sign in (`reissue-enrollment` is then the
 only way back).
 
-## 17. Common password list
+## 17. Card batches and supplier file
 
-`crates/domain/data/common-passwords.txt` is generated, never edited:
+A batch groups the cards ordered from a supplier. Issuing its cards
+generates, for each card, a public token (26 characters, written in
+the chip and printed in the QR code, never changed) and an NFC write
+password (encrypted with `CRYPTO_NFC_KEYS`). The supplier file is the
+only place where the passwords appear in clear.
 
-    ./scripts/update-common-passwords.sh
+URLs: `<CARDS_PUBLIC_BASE_URL>/c/<token>/n` in the chip (NDEF URI
+record) and `/c/<token>/q` in the QR code. Programming instructions
+for the supplier: `docs/suppliers/ntag216-programming.md`.
 
-The script downloads a pinned SecLists file (MIT), verifies its
-checksum and keeps entries of 15 to 128 characters.
+### With the CLI (server, API environment)
 
+```bash
+# 1. Create the batch, issue its cards and write the supplier file.
+#    --base-url must repeat CARDS_PUBLIC_BASE_URL (permanent URLs).
+cargo run -p smartcard-backend --bin smartcard-admin -- issue-card-batch \
+    --supplier "Shenzhen NFC Cards Co." --quantity 100 \
+    --base-url https://tap.smartcardafrica.online \
+    --output ~/smartcard-B-00001.csv \
+    --notes "Lot pilote"
 
-Copy the envelope keyring to both `.env` and `.env.worker`.
-The lookup and CSRF keys belong to the API only.
+# 2. Write the file of an existing batch again (audited).
+cargo run -p smartcard-backend --bin smartcard-admin -- export-card-batch \
+    --batch B-00001 --reason "Renvoi du fichier au fournisseur" \
+    --output ~/smartcard-B-00001-bis.csv
+```
+
+The file is created with owner-only permissions and is never
+overwritten. It contains the NFC write passwords in clear: send it
+through a private channel, keep a protected copy, never commit it.
+
+### With the administration API
+
+Requires a staff member holding `INVENTORY_MANAGER` (permissions
+`inventory.batches.create`, `cards.provision`, `inventory.read`,
+`cards.read.staff`, `cards.supplier_file.export`). A security
+administrator cannot grant a role to their own account: create a
+second staff account for stock management:
+
+```bash
+cargo run -p smartcard-backend --bin smartcard-admin -- \
+    create-staff --email stock@smartcard.test --name "Ama Stock" \
+    --role INVENTORY_MANAGER
+```
+
+Then, with a staff session (`SESSION` as in section 14). The CSRF
+token of a staff session is bound to that session: request a new one
+after sign-in.
+
+```bash
+CSRF=$(curl -s $API/admin/auth/csrf -H "Cookie: $SESSION" | grep -o '"csrf_token":"[^"]*' | cut -d'"' -f4)
+S=(-H "Cookie: $SESSION" -H "Origin: $ADMIN" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json')
+
+# Create, then issue the cards (one Idempotency-Key per intention).
+curl -s -X POST $API/admin/batches "${S[@]}" -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"supplier_name":"Shenzhen NFC Cards Co.","quantity":100,"notes":"Lot pilote"}'
+curl -s -X POST $API/admin/batches/<id>/cards "${S[@]}" -H "Idempotency-Key: $(uuidgen)" \
+    -d '{"quantity":100}'
+
+# Supplier file: second factor proven within 5 minutes, reason.
+curl -s -X POST $API/admin/auth/reauthenticate "${S[@]}" -d '{"code":"123456"}'
+curl -s -X POST $API/admin/batches/<id>/supplier-file "${S[@]}" \
+    -d '{"reason":"Envoi du fichier au fournisseur"}' -o smartcard-B-00001.csv
+
+# Once sent to the supplier.
+curl -s -X POST $API/admin/batches/<id>/mark-ordered "${S[@]}" -H "Idempotency-Key: $(uuidgen)"
+
+# Public state of a card (no session).
+curl -s $API/public/cards/<token>
+```
+
+Cancelling a batch (`POST /admin/batches/<id>/cancel`, fresh second
+factor, reason) revokes its cards: their tokens are never reused.

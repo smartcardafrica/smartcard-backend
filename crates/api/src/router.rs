@@ -9,7 +9,7 @@ use utoipa_swagger_ui::SwaggerUi;
 
 use crate::{
     context::AppContext,
-    controllers::{admin, admin_roles, auth, health, hello, me},
+    controllers::{admin, admin_batches, admin_roles, auth, health, hello, me, public_cards},
     middlewares::{csrf, request_id::with_request_ids, with_http_middleware},
     openapi::ApiDoc,
 };
@@ -18,6 +18,7 @@ use crate::{
 fn api_v1_router(context: &AppContext) -> Router<AppContext> {
     Router::new()
         .route("/hello", get(hello::hello_handler))
+        .merge(public_router())
         .merge(browser_router(context))
         .merge(admin_browser_router(context))
 }
@@ -62,6 +63,7 @@ fn admin_browser_router(context: &AppContext) -> Router<AppContext> {
             post(admin::rotate_recovery_codes_handler),
         )
         .merge(admin_iam_router())
+        .merge(admin_cards_router())
         .route_layer(from_fn_with_state(context.clone(), csrf::protect_admin))
 }
 
@@ -82,6 +84,40 @@ fn admin_iam_router() -> Router<AppContext> {
             "/admin/users/{id}/sessions/revoke-all",
             post(admin_roles::revoke_sessions_handler),
         )
+}
+
+/// Builds the card batch endpoints (LOT-05.0).
+fn admin_cards_router() -> Router<AppContext> {
+    Router::new()
+        .route(
+            "/admin/batches",
+            get(admin_batches::batches_handler).post(admin_batches::create_batch_handler),
+        )
+        .route("/admin/batches/{id}", get(admin_batches::batch_handler))
+        .route(
+            "/admin/batches/{id}/cards",
+            get(admin_batches::batch_cards_handler).post(admin_batches::issue_cards_handler),
+        )
+        .route(
+            "/admin/batches/{id}/supplier-file",
+            post(admin_batches::supplier_file_handler),
+        )
+        .route(
+            "/admin/batches/{id}/mark-ordered",
+            post(admin_batches::mark_ordered_handler),
+        )
+        .route(
+            "/admin/batches/{id}/cancel",
+            post(admin_batches::cancel_batch_handler),
+        )
+}
+
+/// Builds anonymous read-only endpoints (no cookie, no CSRF).
+fn public_router() -> Router<AppContext> {
+    Router::new().route(
+        "/public/cards/{token}",
+        get(public_cards::public_card_handler),
+    )
 }
 
 /// Builds public authentication endpoints.

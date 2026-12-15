@@ -69,6 +69,16 @@ uuid_identifier!(
     RecoveryCodeId
 );
 
+uuid_identifier!(
+    /// Identifier of a supplier batch of cards.
+    BatchId
+);
+
+uuid_identifier!(
+    /// Internal identifier of a card (never its public token).
+    CardId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

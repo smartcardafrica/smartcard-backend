@@ -36,6 +36,8 @@ const ENVELOPE_AAD_CONTEXT: &str = "smartcard/email-envelope/v1";
 
 /// Associated-data context of TOTP secrets (dedicated MFA keyring).
 pub const MFA_SECRET_AAD_CONTEXT: &str = "smartcard/mfa-secret/v1";
+/// Associated-data context of NFC write passwords (dedicated keyring).
+pub const NFC_PASSWORD_AAD_CONTEXT: &str = "smartcard/nfc-password/v1";
 
 const CSRF_CONTEXT: &str = "smartcard/csrf/v1";
 const CSRF_NONCE_BYTES: usize = 16;

@@ -71,7 +71,16 @@ cargo run -p smartcard-worker
 | POST /api/v1/admin/users/{id}/roles | Assigns a role (reason, Idempotency-Key) |
 | POST /api/v1/admin/users/{id}/roles/{key}/revoke | Removes a role (reason, Idempotency-Key) |
 | POST /api/v1/admin/users/{id}/sessions/revoke-all | Signs a staff member out everywhere |
-  
+| GET /api/v1/admin/batches      | Card batches, newest first                  |
+| POST /api/v1/admin/batches     | Creates a batch (supplier, quantity, Idempotency-Key) |
+| GET /api/v1/admin/batches/{id} | One batch                                   |
+| POST /api/v1/admin/batches/{id}/cards | Issues cards: public tokens and NFC write passwords |
+| GET /api/v1/admin/batches/{id}/cards | Cards of a batch, without secrets      |
+| POST /api/v1/admin/batches/{id}/supplier-file | CSV for the supplier (fresh second factor, reason) |
+| POST /api/v1/admin/batches/{id}/mark-ordered | Marks a complete batch as ordered |
+| POST /api/v1/admin/batches/{id}/cancel | Cancels a batch, revokes its cards (fresh second factor, reason) |
+| GET /api/v1/public/cards/{token} | Public state of a card (no session, never cached) |
+
 The default application address is:
 
 http://127.0.0.1:8000

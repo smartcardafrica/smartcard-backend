@@ -7,12 +7,29 @@
 //!
 //! `reencrypt-mfa-secrets` is the only command using the schema owner
 //! role (`MIGRATION_DATABASE_URL`): the API role cannot rewrite secrets.
+//! //!
+//! `issue-card-batch` and `export-card-batch` write the supplier file
+//! of a batch, with the NFC write passwords in clear: the file is
+//! created with owner-only permissions and never overwritten.
+
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+};
+
 use anyhow::{Context, Result, anyhow, bail};
 use uuid::Uuid;
 
 use smartcard_backend::{app::load_dotenv, config::settings::Config, context::AppContext};
-use smartcard_domain::iam::{DisplayName, EmailAddress};
+use smartcard_domain::{
+    iam::{DisplayName, EmailAddress},
+    identifiers::BatchId,
+    inventory::{BatchNotes, MAX_CARDS_PER_ISSUE, SupplierName, TagType},
+    reason::ActionReason,
+};
 use smartcard_infrastructure::{
+    cards::{CardBatches, Initiator, NewBatch},
     database::{self, DatabaseConfig, MIGRATOR_ROLE},
     iam::{
         AccountError, NewStaff, RequestMeta, StaffEnrollmentLink,
@@ -20,11 +37,16 @@ use smartcard_infrastructure::{
     },
 };
 
+/// Reason audited for the file written by `issue-card-batch`.
+const INITIAL_EXPORT_REASON: &str = "Initial supplier file written by smartcard-admin";
+
 const USAGE: &str = "\
 Usage:
   smartcard-admin create-staff --email <EMAIL> --name <NAME> --role <ROLE> [--role <ROLE>...]
   smartcard-admin reissue-enrollment --email <EMAIL>
   smartcard-admin reencrypt-mfa-secrets [--dry-run]
+  smartcard-admin issue-card-batch --supplier <NAME> --quantity <N> --base-url <URL> --output <FILE> [--notes <TEXT>]
+  smartcard-admin export-card-batch --batch <REFERENCE> --reason <TEXT> --output <FILE>
 
 Staff roles: SALES, FINANCE, PRODUCTION_OPERATOR, INVENTORY_MANAGER,
 SUPPORT, PLATFORM_ADMIN, SECURITY_ADMIN, AUDITOR.
@@ -36,7 +58,13 @@ authenticator.
 reencrypt-mfa-secrets re-encrypts every TOTP secret with the active key
 of CRYPTO_MFA_KEYS, then prints how many secrets each key protects. It
 connects with MIGRATION_DATABASE_URL (smartcard_migrator role). Remove
-an old key only when it protects no secret any more.";
+an old key only when it protects no secret any more.
+
+issue-card-batch creates a batch, issues its cards and writes the
+supplier CSV file. --base-url must repeat CARDS_PUBLIC_BASE_URL: the
+URLs of produced cards can never change. export-card-batch writes the
+file of an existing batch again. Both files contain the NFC write
+passwords in clear: keep them private, never commit them.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -50,6 +78,18 @@ enum Command {
     },
     ReencryptMfaSecrets {
         dry_run: bool,
+    },
+    IssueCardBatch {
+        supplier: String,
+        quantity: i32,
+        base_url: String,
+        output: PathBuf,
+        notes: Option<String>,
+    },
+    ExportCardBatch {
+        batch: String,
+        reason: String,
+        output: PathBuf,
     },
     Help,
 }
@@ -88,6 +128,21 @@ async fn main() -> Result<()> {
         client_ip: None,
     };
 
+    if matches!(
+        command,
+        Command::IssueCardBatch { .. } | Command::ExportCardBatch { .. }
+    ) {
+        let cards = context
+            .cards()
+            .context("Card service is unavailable without PostgreSQL")?;
+
+        let outcome = run_card_command(cards, command, &meta).await;
+
+        pool.close().await;
+
+        return outcome;
+    }
+
     let result = match command {
         Command::CreateStaff { email, name, roles } => {
             let staff = NewStaff {
@@ -109,6 +164,9 @@ async fn main() -> Result<()> {
 
         Command::ReencryptMfaSecrets { .. } | Command::Help => {
             unreachable!("Handled before connecting with the API role")
+        }
+        Command::IssueCardBatch { .. } | Command::ExportCardBatch { .. } => {
+            unreachable!("Handled by run_card_command")
         }
     };
 
@@ -177,6 +235,202 @@ async fn reencrypt_mfa_secrets(config: &Config, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+/// Runs a card batch command as the operator (audited as SYSTEM).
+async fn run_card_command(cards: &CardBatches, command: Command, meta: &RequestMeta) -> Result<()> {
+    match command {
+        Command::IssueCardBatch {
+            supplier,
+            quantity,
+            base_url,
+            output,
+            notes,
+        } => {
+            let configured = cards.public_base_url().as_str();
+
+            if base_url != configured {
+                bail!(
+                    "CARDS_PUBLIC_BASE_URL is {configured}: pass exactly this value to \
+                     --base-url to confirm the permanent URL of the cards"
+                );
+            }
+
+            let batch = NewBatch {
+                supplier_name: SupplierName::parse(&supplier).map_err(|_| {
+                    anyhow!("Invalid supplier name (1 to 100 characters, one line)")
+                })?,
+                tag_type: TagType::Ntag216,
+                quantity,
+                notes: notes
+                    .as_deref()
+                    .map(BatchNotes::parse)
+                    .transpose()
+                    .map_err(|_| anyhow!("Invalid notes (1 to 500 characters, one line)"))?,
+            };
+
+            // Created first, so an existing file stops the command
+            // before any card is issued.
+            let file = create_private_file(&output)?;
+
+            let result = issue_batch(cards, batch, meta).await;
+
+            let file_result = match result {
+                Ok(csv) => write_file(file, &csv.0).map(|()| csv.1),
+                Err(error) => Err(error),
+            };
+
+            match file_result {
+                Ok(summary) => {
+                    println!("{summary}");
+                    print_file_warning(&output);
+                    Ok(())
+                }
+
+                Err(error) => {
+                    // Never leave an empty or partial file behind.
+                    let _ = std::fs::remove_file(&output);
+                    Err(error)
+                }
+            }
+        }
+
+        Command::ExportCardBatch {
+            batch,
+            reason,
+            output,
+        } => {
+            let reason = ActionReason::parse(&reason)
+                .map_err(|_| anyhow!("Invalid reason (10 to 500 characters, one line)"))?;
+
+            let file = create_private_file(&output)?;
+
+            let result = async {
+                let summary = cards
+                    .batch_by_reference(Initiator::Operator, &batch, meta)
+                    .await
+                    .context("Unknown batch reference")?;
+
+                let supplier_file = cards
+                    .supplier_file(
+                        Initiator::Operator,
+                        BatchId::from_uuid(summary.id),
+                        &reason,
+                        meta,
+                    )
+                    .await
+                    .context("Supplier file export failed")?;
+
+                write_file(file, &supplier_file.to_csv())?;
+
+                Ok::<_, anyhow::Error>(supplier_file.rows.len())
+            }
+            .await;
+
+            match result {
+                Ok(rows) => {
+                    println!(
+                        "Batch {batch}: {rows} card(s) written to {}",
+                        output.display()
+                    );
+                    print_file_warning(&output);
+                    Ok(())
+                }
+
+                Err(error) => {
+                    let _ = std::fs::remove_file(&output);
+                    Err(error)
+                }
+            }
+        }
+
+        _ => unreachable!("Only card commands are routed here"),
+    }
+}
+
+/// Creates the batch, issues every card and builds the supplier file.
+/// Returns the CSV and a summary line.
+async fn issue_batch(
+    cards: &CardBatches,
+    batch: NewBatch,
+    meta: &RequestMeta,
+) -> Result<(String, String)> {
+    let quantity = batch.quantity;
+
+    let created = cards
+        .create_batch(Initiator::Operator, batch, None, meta)
+        .await
+        .context("Batch creation failed")?
+        .value;
+
+    let id = BatchId::from_uuid(created.id);
+    let mut remaining = quantity;
+
+    while remaining > 0 {
+        let chunk = remaining.min(MAX_CARDS_PER_ISSUE);
+
+        cards
+            .issue_cards(Initiator::Operator, id, chunk, None, meta)
+            .await
+            .with_context(|| format!("Card issuance failed for batch {}", created.reference))?;
+
+        remaining -= chunk;
+    }
+
+    let reason = ActionReason::parse(INITIAL_EXPORT_REASON)
+        .map_err(|_| anyhow!("Invalid built-in export reason"))?;
+
+    let file = cards
+        .supplier_file(Initiator::Operator, id, &reason, meta)
+        .await
+        .with_context(|| {
+            format!(
+                "Supplier file export failed for batch {}",
+                created.reference
+            )
+        })?;
+
+    let summary = format!(
+        "Batch {} created: {} card(s), URLs {}/c/<token>/n and /q",
+        created.reference,
+        file.rows.len(),
+        created.public_base_url
+    );
+
+    Ok((file.to_csv(), summary))
+}
+
+/// Creates a new file readable by its owner only; never overwrites.
+fn create_private_file(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+
+    options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+
+    options
+        .open(path)
+        .with_context(|| format!("Cannot create {} (it must not exist yet)", path.display()))
+}
+
+fn write_file(mut file: File, contents: &str) -> Result<()> {
+    file.write_all(contents.as_bytes())
+        .and_then(|()| file.sync_all())
+        .context("Cannot write the supplier file")
+}
+
+fn print_file_warning(path: &Path) {
+    println!();
+    println!(
+        "{} contains the NFC write passwords in clear. Send it to the supplier \
+         through a private channel, keep a protected copy, never commit it.",
+        path.display()
+    );
+}
+
 fn print_usage(title: &str, usage: &[MfaKeyUsage]) {
     println!("{title}:");
 
@@ -215,6 +469,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command> {
     match command {
         "help" | "--help" | "-h" => return Ok(Command::Help),
         "create-staff" | "reissue-enrollment" => {}
+        "issue-card-batch" | "export-card-batch" => return parse_card_command(command, args),
         "reencrypt-mfa-secrets" => {
             let dry_run = match args.next().as_deref() {
                 None => false,
@@ -255,6 +510,68 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command> {
 
         _ => Ok(Command::ReissueEnrollment { email }),
     }
+}
+
+/// Parses `issue-card-batch` and `export-card-batch`.
+fn parse_card_command(command: &str, mut args: impl Iterator<Item = String>) -> Result<Command> {
+    let allowed: &[&str] = match command {
+        "issue-card-batch" => &[
+            "--supplier",
+            "--quantity",
+            "--base-url",
+            "--output",
+            "--notes",
+        ],
+        _ => &["--batch", "--reason", "--output"],
+    };
+
+    let mut values: Vec<(String, String)> = Vec::new();
+
+    while let Some(flag) = args.next() {
+        if !allowed.contains(&flag.as_str()) || values.iter().any(|(seen, _)| *seen == flag) {
+            bail!("Unexpected argument {flag} for {command}");
+        }
+
+        let Some(value) = args.next() else {
+            bail!("Missing value for {flag}");
+        };
+
+        values.push((flag, value));
+    }
+
+    let mut take = |flag: &str| {
+        values
+            .iter()
+            .position(|(seen, _)| seen == flag)
+            .map(|index| values.swap_remove(index).1)
+    };
+
+    let output = PathBuf::from(take("--output").context("--output is required")?);
+
+    if command == "issue-card-batch" {
+        let quantity = take("--quantity")
+            .context("--quantity is required")?
+            .parse::<i32>()
+            .ok()
+            .filter(|quantity| {
+                (1..=smartcard_domain::inventory::MAX_BATCH_QUANTITY).contains(quantity)
+            })
+            .context("--quantity must be between 1 and 10000")?;
+
+        return Ok(Command::IssueCardBatch {
+            supplier: take("--supplier").context("--supplier is required")?,
+            quantity,
+            base_url: take("--base-url").context("--base-url is required")?,
+            output,
+            notes: take("--notes"),
+        });
+    }
+
+    Ok(Command::ExportCardBatch {
+        batch: take("--batch").context("--batch is required")?,
+        reason: take("--reason").context("--reason is required")?,
+        output,
+    })
 }
 
 #[cfg(test)]
@@ -340,6 +657,134 @@ mod tests {
         ] {
             assert!(parse(args(&line)).is_err(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn parses_card_batch_commands() {
+        assert_eq!(
+            parse(args(&[
+                "issue-card-batch",
+                "--supplier",
+                "Shenzhen NFC",
+                "--quantity",
+                "100",
+                "--base-url",
+                "https://tap.smartcardafrica.online",
+                "--output",
+                "lot.csv",
+            ]))
+            .unwrap(),
+            Command::IssueCardBatch {
+                supplier: "Shenzhen NFC".to_owned(),
+                quantity: 100,
+                base_url: "https://tap.smartcardafrica.online".to_owned(),
+                output: PathBuf::from("lot.csv"),
+                notes: None,
+            }
+        );
+
+        assert_eq!(
+            parse(args(&[
+                "export-card-batch",
+                "--output",
+                "lot.csv",
+                "--batch",
+                "B-00001",
+                "--reason",
+                "Renvoi au fournisseur",
+            ]))
+            .unwrap(),
+            Command::ExportCardBatch {
+                batch: "B-00001".to_owned(),
+                reason: "Renvoi au fournisseur".to_owned(),
+                output: PathBuf::from("lot.csv"),
+            }
+        );
+
+        for line in [
+            vec!["issue-card-batch", "--supplier", "S", "--quantity", "100"],
+            vec![
+                "issue-card-batch",
+                "--supplier",
+                "S",
+                "--quantity",
+                "0",
+                "--base-url",
+                "https://a.b",
+                "--output",
+                "f.csv",
+            ],
+            vec![
+                "issue-card-batch",
+                "--supplier",
+                "S",
+                "--quantity",
+                "10001",
+                "--base-url",
+                "https://a.b",
+                "--output",
+                "f.csv",
+            ],
+            vec![
+                "issue-card-batch",
+                "--supplier",
+                "S",
+                "--supplier",
+                "T",
+                "--quantity",
+                "1",
+                "--base-url",
+                "https://a.b",
+                "--output",
+                "f.csv",
+            ],
+            vec![
+                "export-card-batch",
+                "--batch",
+                "B-00001",
+                "--output",
+                "f.csv",
+            ],
+            vec![
+                "export-card-batch",
+                "--batch",
+                "B-00001",
+                "--reason",
+                "Renvoi au fournisseur",
+                "--output",
+                "f.csv",
+                "--quantity",
+                "5",
+            ],
+            vec!["export-card-batch", "--output"],
+        ] {
+            assert!(parse(args(&line)).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn private_files_are_never_overwritten() {
+        let directory = std::env::temp_dir().join(format!("smartcard-admin-{}", Uuid::now_v7()));
+
+        std::fs::create_dir(&directory).unwrap();
+
+        let path = directory.join("lot.csv");
+
+        write_file(create_private_file(&path).unwrap(), "secret").unwrap();
+
+        assert!(create_private_file(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "secret");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

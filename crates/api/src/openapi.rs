@@ -36,6 +36,15 @@ use utoipa::OpenApi;
         crate::controllers::admin_roles::assign_role_handler,
         crate::controllers::admin_roles::revoke_role_handler,
         crate::controllers::admin_roles::revoke_sessions_handler,
+        crate::controllers::admin_batches::create_batch_handler,
+        crate::controllers::admin_batches::batches_handler,
+        crate::controllers::admin_batches::batch_handler,
+        crate::controllers::admin_batches::issue_cards_handler,
+        crate::controllers::admin_batches::batch_cards_handler,
+        crate::controllers::admin_batches::supplier_file_handler,
+        crate::controllers::admin_batches::mark_ordered_handler,
+        crate::controllers::admin_batches::cancel_batch_handler,
+        crate::controllers::public_cards::public_card_handler,
         crate::controllers::hello::hello_handler,
         crate::controllers::health::live_handler,
         crate::controllers::health::ready_handler
@@ -76,6 +85,13 @@ use utoipa::OpenApi;
             crate::models::admin_roles::AssignRoleRequest,
             crate::models::admin_roles::ReasonRequest,
             crate::models::admin_roles::StaffSessionsRevokedResponse,
+            crate::models::admin_batches::CreateBatchRequest,
+            crate::models::admin_batches::IssueCardsRequest,
+            crate::models::admin_batches::BatchResponse,
+            crate::models::admin_batches::BatchListResponse,
+            crate::models::admin_batches::CardResponse,
+            crate::models::admin_batches::CardListResponse,
+            crate::models::admin_batches::PublicCardResponse,
             crate::error::ProblemDetails
         )
     ),
@@ -106,6 +122,17 @@ use utoipa::OpenApi;
             description = "Staff roles and sessions. Permissions are read from the role \
                            catalog at every request. Commands require a second factor \
                            proven within 5 minutes, a reason and an Idempotency-Key."
+        ),
+        (
+            name = "admin-cards",
+            description = "Supplier batches of cards: creation, issuance of cards (public \
+                           tokens and NFC write passwords), supplier file, ordering and \
+                           cancellation. The supplier file and cancellation require a \
+                           second factor proven within 5 minutes and a reason."
+        ),
+        (
+            name = "public-cards",
+            description = "Anonymous resolution of a card from its public token, never cached"
         ),
         (
             name = "hello",

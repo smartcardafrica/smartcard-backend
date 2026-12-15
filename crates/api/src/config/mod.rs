@@ -1,3 +1,4 @@
+pub mod cards;
 pub mod crypto;
 pub mod database;
 pub mod environment;

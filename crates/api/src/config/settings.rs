@@ -8,6 +8,7 @@ use std::{
 };
 use tracing_subscriber::EnvFilter;
 
+use super::cards::CardsConfig;
 use super::crypto::CryptoConfig;
 use super::database::{self, DatabaseConfig};
 use super::iam::IamConfig;
@@ -24,6 +25,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub iam: IamConfig,
     pub crypto: CryptoConfig,
+    pub cards: CardsConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +59,7 @@ impl Config {
         let database = database::from_env()?;
         let iam = IamConfig::from_env()?;
         let crypto = CryptoConfig::from_env()?;
+        let cards = CardsConfig::from_env()?;
 
         let config = Self {
             app: ApplicationConfig {
@@ -81,6 +84,7 @@ impl Config {
             database,
             iam,
             crypto,
+            cards,
         };
 
         config.validate()?;
@@ -123,6 +127,7 @@ impl Config {
 
         self.iam.validate(self.app.environment)?;
         self.crypto.validate()?;
+        self.cards.validate(self.app.environment)?;
 
         anyhow::ensure!(
             self.iam.password_hashing.timeout < self.http.request_timeout,
@@ -161,6 +166,7 @@ impl Config {
             database: DatabaseConfig::for_testing(),
             iam: IamConfig::for_testing(),
             crypto: CryptoConfig::for_testing(),
+            cards: CardsConfig::for_testing(),
         }
     }
 }

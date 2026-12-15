@@ -16,10 +16,32 @@ impl Permission {
     /// Revoke every session of a staff member.
     pub const IAM_STAFF_SESSIONS_REVOKE: Self = Self("iam.staff.sessions.revoke");
 
+    /// Create supplier batches, mark them ordered, cancel them.
+    pub const INVENTORY_BATCHES_CREATE: Self = Self("inventory.batches.create");
+
+    /// Read batches.
+    pub const INVENTORY_READ: Self = Self("inventory.read");
+
+    /// Issue the cards of a batch (tokens and write passwords).
+    pub const CARDS_PROVISION: Self = Self("cards.provision");
+
+    /// Read cards, never their secrets.
+    pub const CARDS_READ_STAFF: Self = Self("cards.read.staff");
+
+    /// Export the supplier file of a batch (URLs and NFC write passwords).
+    pub const CARDS_SUPPLIER_FILE_EXPORT: Self = Self("cards.supplier_file.export");
+
     /// Every permission checked by the code. Each one must exist in
     /// the catalog (verified by the PostgreSQL test suite).
-    pub const CHECKED: [Self; 2] = [Self::IAM_ROLES_ASSIGN, Self::IAM_STAFF_SESSIONS_REVOKE];
-
+    pub const CHECKED: [Self; 7] = [
+        Self::IAM_ROLES_ASSIGN,
+        Self::IAM_STAFF_SESSIONS_REVOKE,
+        Self::INVENTORY_BATCHES_CREATE,
+        Self::INVENTORY_READ,
+        Self::CARDS_PROVISION,
+        Self::CARDS_READ_STAFF,
+        Self::CARDS_SUPPLIER_FILE_EXPORT,
+    ];
     pub const fn as_str(self) -> &'static str {
         self.0
     }
