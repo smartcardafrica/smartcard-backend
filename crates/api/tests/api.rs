@@ -225,3 +225,54 @@ async fn metrics_remain_absent_from_public_api() {
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND,);
 }
+
+#[tokio::test]
+async fn openapi_describes_csrf_token_as_security_scheme() {
+    let response = send_request(Method::GET, "/api/v1/openapi.json", None).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = json_body(response).await;
+
+    let scheme = &body["components"]["securitySchemes"]["csrf_token"];
+
+    assert_eq!(scheme["type"], "apiKey");
+    assert_eq!(scheme["in"], "header");
+    assert_eq!(scheme["name"], "X-CSRF-Token");
+
+    let mut secured = Vec::new();
+
+    for (path, item) in body["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let parameters = operation["parameters"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+
+            assert!(
+                !parameters.iter().any(|parameter| parameter["name"]
+                    .as_str()
+                    .is_some_and(|name| { name.eq_ignore_ascii_case("x-csrf-token") })),
+                "{method} {path} lists X-CSRF-Token as a parameter"
+            );
+
+            let requires_csrf = operation["security"]
+                .as_array()
+                .is_some_and(|requirements| {
+                    requirements
+                        .iter()
+                        .any(|requirement| requirement.get("csrf_token").is_some())
+                });
+
+            if requires_csrf {
+                secured.push(format!("{method} {path}"));
+            }
+
+            if ["post", "put", "patch", "delete"].contains(&method.as_str()) {
+                assert!(requires_csrf, "{method} {path} does not require csrf_token");
+            }
+        }
+    }
+
+    assert_eq!(secured.len(), 25, "{secured:#?}");
+}
