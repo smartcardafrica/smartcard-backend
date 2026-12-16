@@ -70,9 +70,9 @@ pub async fn sessions_handler(
     path = "/api/v1/me/sessions/{id}",
     tag = "me",
     params(
-        ("id" = Uuid, Path, description = "Session identifier"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the session")
+        ("id" = Uuid, Path, description = "Session identifier")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Session revoked"),
         (status = 401, description = "No session, or the session expired", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -113,7 +113,7 @@ pub async fn revoke_session_handler(
     path = "/api/v1/me/sessions/revoke-all",
     tag = "me",
     request_body = RevokeAllSessionsRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the session")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Every session revoked, including this one"),
         (status = 401, description = "No session, or the session expired", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -150,7 +150,7 @@ pub async fn revoke_all_sessions_handler(
     path = "/api/v1/me/password/change",
     tag = "me",
     request_body = ChangePasswordRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the session")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 204,

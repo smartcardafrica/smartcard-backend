@@ -45,9 +45,9 @@ use crate::{
     tag = "admin-cards",
     request_body = CreateBatchRequest,
     params(
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 201, description = "Batch created, without cards yet. The URLs of its cards will use the \
                                       configured public origin, frozen with the batch.", body = BatchResponse),
@@ -167,9 +167,9 @@ pub async fn batch_handler(
     request_body = IssueCardsRequest,
     params(
         ("id" = Uuid, Path, description = "Batch identifier"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Cards issued: a public token and an NFC write password each. \
                                       Returns the batch with its new count.", body = BatchResponse),
@@ -258,9 +258,9 @@ pub async fn batch_cards_handler(
     tag = "admin-cards",
     request_body = ReasonRequest,
     params(
-        ("id" = Uuid, Path, description = "Batch identifier"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("id" = Uuid, Path, description = "Batch identifier")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "CSV file for the supplier (`serial_number,nfc_url,qr_url,nfc_pwd,nfc_pack,uid`), \
                                       with the NFC write passwords in clear. Every export is audited.",
@@ -324,9 +324,9 @@ pub async fn supplier_file_handler(
     tag = "admin-cards",
     params(
         ("id" = Uuid, Path, description = "Batch identifier"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Batch marked as ordered from its supplier", body = BatchResponse),
         (status = 400, description = "Missing or invalid Idempotency-Key", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -372,9 +372,9 @@ pub async fn mark_ordered_handler(
     request_body = ReasonRequest,
     params(
         ("id" = Uuid, Path, description = "Batch identifier"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Batch cancelled; its cards are revoked and their tokens never reused", body = BatchResponse),
         (status = 400, description = "Missing or invalid Idempotency-Key", body = crate::error::ProblemDetails, content_type = "application/problem+json"),

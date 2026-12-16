@@ -65,7 +65,7 @@ pub async fn csrf_handler(
     path = "/api/v1/admin/auth/login",
     tag = "admin-auth",
     request_body = LoginRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /admin/auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,
@@ -112,7 +112,7 @@ pub async fn login_handler(
     path = "/api/v1/admin/auth/mfa/verify",
     tag = "admin-auth",
     request_body = MfaVerifyRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /admin/auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,
@@ -180,7 +180,7 @@ pub async fn mfa_verify_handler(
     post,
     path = "/api/v1/admin/auth/logout",
     tag = "admin-auth",
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Staff session revoked and cookie cleared (idempotent)"),
         (status = 403, description = "Missing or invalid CSRF token or Origin", body = crate::error::ProblemDetails, content_type = "application/problem+json")
@@ -215,7 +215,7 @@ pub async fn logout_handler(
     path = "/api/v1/admin/auth/enrollment/start",
     tag = "admin-auth",
     request_body = EnrollmentStartRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /admin/auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,
@@ -260,7 +260,7 @@ pub async fn enrollment_start_handler(
     path = "/api/v1/admin/auth/enrollment/confirm",
     tag = "admin-auth",
     request_body = EnrollmentConfirmRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /admin/auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,
@@ -304,7 +304,7 @@ pub async fn enrollment_confirm_handler(
     path = "/api/v1/admin/auth/reauthenticate",
     tag = "admin-auth",
     request_body = ReauthenticateRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Fresh second factor recorded for 5 minutes"),
         (status = 401, description = "No staff session, or the session expired", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -359,7 +359,7 @@ pub async fn me_handler(
     post,
     path = "/api/v1/admin/me/mfa/recovery-codes/rotate",
     tag = "admin-me",
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,

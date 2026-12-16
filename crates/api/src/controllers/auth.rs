@@ -101,7 +101,7 @@ pub(super) fn csrf_response(
     path = "/api/v1/auth/register",
     tag = "auth",
     request_body = RegisterRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 202,
@@ -161,7 +161,7 @@ pub async fn register_handler(
     path = "/api/v1/auth/email/verify",
     tag = "auth",
     request_body = VerifyEmailRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Email verified and account activated"),
         (status = 400, description = "Unknown, expired, revoked or already used link", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -195,7 +195,7 @@ pub async fn verify_email_handler(
     path = "/api/v1/auth/email/resend",
     tag = "auth",
     request_body = ResendVerificationRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (status = 202, description = "Generic acknowledgement. A link is sent only to pending accounts.", body = AcceptedResponse),
         (status = 403, description = "Missing or invalid CSRF token or Origin", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -230,7 +230,7 @@ pub async fn resend_verification_handler(
     path = "/api/v1/auth/login",
     tag = "auth",
     request_body = LoginRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (
             status = 200,
@@ -296,7 +296,7 @@ pub async fn login_handler(
     post,
     path = "/api/v1/auth/logout",
     tag = "auth",
-    params(("X-CSRF-Token" = String, Header, description = "Token bound to the session")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Session revoked and cookie cleared (idempotent)"),
         (status = 403, description = "Missing or invalid CSRF token or Origin", body = crate::error::ProblemDetails, content_type = "application/problem+json")
@@ -331,7 +331,7 @@ pub async fn logout_handler(
     path = "/api/v1/auth/password/reset/request",
     tag = "auth",
     request_body = PasswordResetRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (status = 202, description = "Generic acknowledgement. A link is sent only to active accounts.", body = AcceptedResponse),
         (status = 403, description = "Missing or invalid CSRF token or Origin", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -365,7 +365,7 @@ pub async fn password_reset_request_handler(
     path = "/api/v1/auth/password/reset/confirm",
     tag = "auth",
     request_body = PasswordResetConfirmRequest,
-    params(("X-CSRF-Token" = String, Header, description = "Token from GET /auth/csrf")),
+    security(("csrf_token" = [])),
     responses(
         (status = 204, description = "Password replaced; every session revoked; no automatic sign-in"),
         (status = 400, description = "Unknown, expired, revoked or already used link", body = crate::error::ProblemDetails, content_type = "application/problem+json"),

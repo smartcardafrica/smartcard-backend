@@ -1,4 +1,10 @@
-use utoipa::OpenApi;
+use utoipa::{
+    Modify, OpenApi,
+    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
+};
+
+/// Name of the security scheme describing the `X-CSRF-Token` header.
+pub const CSRF_SECURITY_SCHEME: &str = "csrf_token";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -95,6 +101,7 @@ use utoipa::OpenApi;
             crate::error::ProblemDetails
         )
     ),
+    modifiers(&CsrfSecurityAddon),
     tags(
         (
             name = "auth",
@@ -145,3 +152,29 @@ use utoipa::OpenApi;
     )
 )]
 pub struct ApiDoc;
+
+/// Declares the `X-CSRF-Token` header as an API key security scheme.
+///
+/// Unsafe operations reference it in `security` instead of listing the
+/// header as a parameter, so generated clients can inject the token once
+/// (for example in a request interceptor) rather than on every call.
+/// Validation is unchanged: see `middlewares::csrf`.
+struct CsrfSecurityAddon;
+
+impl Modify for CsrfSecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+
+        components.add_security_scheme(
+            CSRF_SECURITY_SCHEME,
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "X-CSRF-Token",
+                "CSRF token required on unsafe requests (POST, PUT, PATCH, DELETE), \
+                 together with an exact Origin. Customer application: GET \
+                 /api/v1/auth/csrf. Administration application: GET \
+                 /api/v1/admin/auth/csrf. After sign-in, use the token returned by \
+                 the login or MFA response, which is bound to the new session.",
+            ))),
+        );
+    }
+}

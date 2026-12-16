@@ -131,9 +131,9 @@ pub async fn user_roles_handler(
     request_body = AssignRoleRequest,
     params(
         ("id" = Uuid, Path, description = "Staff account identifier"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Role assigned; the roles of the staff member. \
                                       `Idempotent-Replayed: true` when a retry returns the first response.", body = StaffRolesResponse),
@@ -191,9 +191,9 @@ pub async fn assign_role_handler(
     params(
         ("id" = Uuid, Path, description = "Staff account identifier"),
         ("key" = String, Path, description = "Role key, for example SUPPORT"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Role removed; the remaining roles of the staff member", body = StaffRolesResponse),
         (status = 400, description = "Missing or invalid Idempotency-Key", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
@@ -252,9 +252,9 @@ pub async fn revoke_role_handler(
     request_body = ReasonRequest,
     params(
         ("id" = Uuid, Path, description = "Staff account identifier"),
-        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)"),
-        ("X-CSRF-Token" = String, Header, description = "Token bound to the staff session")
+        ("Idempotency-Key" = String, Header, description = "One key per intention (UUID recommended)")
     ),
+    security(("csrf_token" = [])),
     responses(
         (status = 200, description = "Every session of the staff member revoked", body = StaffSessionsRevokedResponse),
         (status = 400, description = "Missing or invalid Idempotency-Key", body = crate::error::ProblemDetails, content_type = "application/problem+json"),
