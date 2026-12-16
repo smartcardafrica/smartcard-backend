@@ -222,7 +222,6 @@ const API_REQUIREMENTS: &[(&str, &str)] = &[
     ("iam.mfa_recovery_codes", "INSERT"),
     ("iam.user_roles", "INSERT"),
     ("iam.user_roles", "DELETE"),
-    ("iam.user_roles", "DELETE"),
     // Card batches (LOT-05.0).
     ("inventory.batches", "INSERT"),
     ("identity.cards", "INSERT"),

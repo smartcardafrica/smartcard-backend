@@ -593,12 +593,6 @@ async fn assert_least_privilege(harness: &Harness) {
             .await
     ));
 
-    // assert!(denied(
-    //     sqlx::query("SELECT 1 FROM iam.auth_challenges")
-    //         .execute(&harness.worker)
-    //         .await
-    // ));
-
     // Since LOT-04.4 the worker may read `id` and `expires_at` to purge
     // expired challenges, never their content.
     assert!(denied(

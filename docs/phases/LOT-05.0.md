@@ -57,11 +57,16 @@ supplier directory and reception deferred to LOT-10.
 
 ## Status
 
-Compiled and tested by the authoring environment on 13 December 2026:
-workspace tests, Clippy, the seven PostgreSQL suites on PostgreSQL 16
-with the production roles and grants (`card_batches` also re-run on
-the same database); live recipe (staff routes with curl, idempotent
-replay, supplier file headers and CSV, public resolution, permission
-refusals, cancellation, CLI with a wrong and the right `--base-url`,
-file mode 0600, no overwrite, logs free of tokens and passwords).
-Pending: `test-database.sh` with Docker and manual validation.
+Validated on 15 December 2026: workspace tests (336 passed, the 7
+PostgreSQL suites ignored without a database), Clippy, then the 7
+PostgreSQL suites on PostgreSQL 16 with the production roles and
+grants. Live recipe: CLI refusal of a wrong `--base-url`, batch
+`issue-card-batch` with the right one (CSV mode 0600, never
+overwritten, audited as `SYSTEM`), `export-card-batch`, public
+resolution (`pending_activation`, unknown token 404, `no-store`),
+administration routes refused without a session, logs free of tokens
+and passwords. The staff routes were exercised with curl on
+13 December 2026.
+
+Follow-up before handing out the pilot cards: `tap.smartcardafrica.online`
+must answer `/c/{token}/{channel}` (Tap zone).
